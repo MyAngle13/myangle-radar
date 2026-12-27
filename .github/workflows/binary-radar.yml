@@ -1,0 +1,544 @@
+name: Binary Radar (Antigravity CLI)
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      force_scan:
+        description: 'Forza scansione anche se la versione non è cambiata'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+
+concurrency:
+  group: binary-radar-antigravity
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  scan-antigravity-cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check and scan latest Antigravity CLI binary
+        env:
+          INGEST_URL: ${{ secrets.MYANGLE_INGEST_URL || 'https://my-angle-private.vercel.app/api/ingest' }}
+          INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
+          GH_TOKEN: ${{ github.token }}
+          FORCE_SCAN: ${{ inputs.force_scan || 'false' }}
+          TARGET_REPO: google-antigravity/antigravity-cli
+          REPO_KEY: antigravity-cli
+          SOURCE_LABEL: Antigravity CLI
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import json
+          import os
+          import re
+          import shutil
+          import subprocess
+          import sys
+          import tempfile
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          DEFAULT_INGEST_URL = 'https://my-angle-private.vercel.app/api/ingest'
+          INGEST_URL = (os.environ.get('INGEST_URL') or DEFAULT_INGEST_URL).strip().rstrip('/')
+          INGEST_SECRET = os.environ.get('INGEST_SECRET', '').strip()
+          GH_TOKEN = os.environ.get('GH_TOKEN', '').strip()
+          FORCE_SCAN = os.environ.get('FORCE_SCAN', 'false').strip().lower() == 'true'
+          TARGET_REPO = os.environ.get('TARGET_REPO', 'google-antigravity/antigravity-cli').strip()
+          REPO_KEY = os.environ.get('REPO_KEY', 'antigravity-cli').strip()
+          SOURCE_LABEL = os.environ.get('SOURCE_LABEL', 'Antigravity CLI').strip()
+
+          UA = 'MyAngle-BinaryRadar/1.7 (+https://my-angle-private.vercel.app)'
+
+          # -----------------------------------------------------------------
+          # ERROR HANDLING & SAFE HTTP HELPERS
+          # -----------------------------------------------------------------
+          class HttpRequestError(RuntimeError):
+              def __init__(self, status, url, body=''):
+                  self.status = status
+                  self.url = url
+                  self.body = body
+                  detail = f' -> {body}' if body else ''
+                  super().__init__(f'HTTP {status} su {url}{detail}')
+
+          def redact_secrets(text):
+              out = str(text or '')
+              for secret in (INGEST_SECRET, GH_TOKEN):
+                  if secret and len(secret) >= 6:
+                      out = out.replace(secret, '***')
+              return out
+
+          def write_step_summary(lines):
+              summary_path = os.environ.get('GITHUB_STEP_SUMMARY', '').strip()
+              if not summary_path:
+                  return
+              try:
+                  with open(summary_path, 'a', encoding='utf-8') as f:
+                      f.write('\n'.join(lines) + '\n')
+              except OSError:
+                  pass
+
+          def http_json(url, method='GET', headers=None, payload=None, timeout=25, retries=1):
+              hdrs = {'User-Agent': UA, 'Accept': 'application/json'}
+              if headers:
+                  hdrs.update(headers)
+              data = None
+              if payload is not None:
+                  data = json.dumps(payload).encode('utf-8')
+                  hdrs['Content-Type'] = 'application/json'
+
+              last_err = None
+              for attempt in range(retries + 1):
+                  req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+                  try:
+                      with urllib.request.urlopen(req, timeout=timeout) as resp:
+                          raw = resp.read().decode('utf-8', errors='replace')
+                      try:
+                          return json.loads(raw)
+                      except json.JSONDecodeError as exc:
+                          snippet = redact_secrets(raw[:300].replace('\n', ' '))
+                          raise RuntimeError(f'Risposta non JSON da {url}: {snippet}') from exc
+                  except urllib.error.HTTPError as exc:
+                      body_raw = ''
+                      try:
+                          body_raw = exc.read().decode('utf-8', errors='replace')
+                      except Exception:
+                          body_raw = ''
+                      clean_body = redact_secrets(body_raw[:500].replace('\n', ' ').strip())
+                      err = HttpRequestError(exc.code, url, clean_body)
+                      # Retry once only on transient server/rate errors
+                      if exc.code in (429, 502, 503, 504) and attempt < retries:
+                          last_err = err
+                          time.sleep(2)
+                          continue
+                      raise err from exc
+                  except (urllib.error.URLError, TimeoutError) as exc:
+                      reason = exc.reason if hasattr(exc, 'reason') else exc
+                      last_err = RuntimeError(f'Errore di rete su {url}: {redact_secrets(reason)}')
+                      if attempt < retries:
+                          time.sleep(2)
+                          continue
+                      raise last_err from exc
+              raise last_err
+
+          def github_get_json(url):
+              base_headers = {'Accept': 'application/vnd.github+json'}
+              if GH_TOKEN:
+                  try:
+                      auth_headers = dict(base_headers)
+                      auth_headers['Authorization'] = f'Bearer {GH_TOKEN}'
+                      return http_json(url, headers=auth_headers, timeout=20, retries=1)
+                  except HttpRequestError as exc:
+                      # github.token is scoped to this repo: fall back anonymously on 401/403
+                      if exc.status not in (401, 403):
+                          raise
+                      print(f'Avviso: GH_TOKEN rifiutato (HTTP {exc.status}), riprovo senza token sul repo pubblico.')
+              return http_json(url, headers=base_headers, timeout=20, retries=1)
+
+          def post_ingest(payload):
+              res = http_json(
+                  INGEST_URL,
+                  method='POST',
+                  headers={'x-ingest-secret': INGEST_SECRET},
+                  payload=payload,
+                  timeout=30,
+                  retries=1
+              )
+              if isinstance(res, dict) and res.get('ok') is False:
+                  raise RuntimeError(f'Ingest ha risposto ok=false: {redact_secrets(json.dumps(res)[:400])}')
+              return res
+
+          # -----------------------------------------------------------------
+          # RELEASE ASSET SELECTION & MODEL ID EXTRACTION
+          # -----------------------------------------------------------------
+          def pick_asset(asset_list):
+              tars = [a for a in asset_list if str(a.get('name', '')).lower().endswith('.tar.gz')]
+              for a in tars:
+                  n = str(a.get('name', '')).lower()
+                  if 'linux' in n and any(k in n for k in ('x64', 'amd64', 'x86_64')) and 'musl' not in n:
+                      return a
+              for a in tars:
+                  n = str(a.get('name', '')).lower()
+                  if 'linux' in n and any(k in n for k in ('x64', 'amd64', 'x86_64')):
+                      return a
+              for a in tars:
+                  n = str(a.get('name', '')).lower()
+                  if 'linux' in n and not n.startswith('source'):
+                      return a
+              return None
+
+          FAST_KEYWORDS = (
+              'gemini-', 'claude-', 'gpt-', 'o1-', 'o3-', 'o4-', 'o5-',
+              'veo-', 'imagen-', 'lyria-', 'gemma-', 'deepseek-', 'grok-',
+              'qwen', 'llama-', 'kimi-k', 'sora-'
+          )
+
+          CODENAMES = (
+              r'hydrogen|helium|lithium|beryllium|boron|carbon|nitrogen|oxygen|fluorine|neon|'
+              r'sodium|magnesium|aluminum|aluminium|silicon|phosphorus|sulfur|chlorine|argon|'
+              r'potassium|calcium|titanium|vanadium|chromium|iron|cobalt|nickel|copper|zinc|'
+              r'gallium|germanium|krypton|xenon|radon|radium|mercury|gold|silver|platinum|'
+              r'obsidian|diamond|emerald|ruby|sapphire|quartz'
+          )
+          TIERS = (
+              r'low|medium|high|minimal|max|xhigh|thinking|reasoning|preview|exp|pro|flash|'
+              r'lite|ultra|mini|nano|micro|turbo|alpha|beta|rc|latest|live|native|audio|video|'
+              r'image|tts|ocr|chat|reasoner|codex|dialog|duplex|voice|music|fast|full|plus|'
+              r'prime|customtools|deep-research|computer-use|image-generation|search|realtime|'
+              r'transcribe|embed|embedding|instruct|vision|multimodal|agent|stream|'
+              r'001|002|003|004|005|8b|27b'
+          )
+          DATE_OR_VER = (
+              r'(?:\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|'
+              r'(?:0[1-9]|1[0-2])-202\d|'
+              r'(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|'
+              r'\d{8}|'
+              r'\d+(?:\.\d+)*b?)'
+          )
+
+          PATTERNS = [
+              re.compile(
+                  rf'(?<![a-z0-9_])(gemini-(?:\d+(?:\.\d+)?|{CODENAMES}|pro|flash|ultra|nano|live|exp|omni|embedding|robotics|thinking|computer-use)(?:-(?:{DATE_OR_VER}|{TIERS}|{CODENAMES})){{0,7}})(?![a-z0-9_-])',
+                  re.IGNORECASE
+              ),
+              re.compile(
+                  r'(?<![a-z0-9_])(gemini-[a-z][a-z0-9]{2,18}-(?:low|medium|high|minimal|max|xhigh|preview|exp|lite|ultra|nano|flash|pro|thinking|reasoning|latest|001|002|003|202\d{5}|202\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])))(?![a-z0-9_-])',
+                  re.IGNORECASE
+              ),
+              re.compile(
+                  rf'(?<![a-z0-9_])(claude-(?:\d+(?:\.\d+)?|opus|sonnet|haiku|fable|instant|mythos)(?:-(?:{DATE_OR_VER}|opus|sonnet|haiku|{TIERS})){{0,5}})(?![a-z0-9_-])',
+                  re.IGNORECASE
+              ),
+              re.compile(
+                  rf'(?<![a-z0-9_])(gpt-\d+(?:\.\d+)?(?:-(?:{DATE_OR_VER}|{TIERS}|instant)){{0,5}})(?![a-z0-9_-])',
+                  re.IGNORECASE
+              ),
+              re.compile(
+                  r'(?<![a-z0-9_])(o[1345]-(?:mini|pro|preview|deep-research|codex|high|medium|low)(?:-(?:\d{4}-\d{2}-\d{2}|\d{8}|high|medium|low|preview)){0,2})(?![a-z0-9_-])',
+                  re.IGNORECASE
+              ),
+              re.compile(
+                  r'(?<![a-z0-9_])((?:veo|imagen|lyria|gemma)-\d+(?:\.\d+)?(?:-(?:\d+(?:\.\d+)*b?|fast|generate|preview|exp|it|pt|001|002|003|latest|pro|flash|ultra|lite|live|native|audio|realtime|202\d{5}|(?:0[1-9]|1[0-2])-202\d)){0,5})(?![a-z0-9_-])',
+                  re.IGNORECASE
+              ),
+              re.compile(
+                  r'(?<![a-z0-9_])((?:deepseek-(?:v\d+(?:\.\d+)?|r\d+(?:\.\d+)?)|grok-\d+(?:\.\d+)?|qwen\d+(?:\.\d+)?|llama-\d+(?:\.\d+)?|kimi-k\d+(?:\.\d+)?|sora-\d+(?:\.\d+)?)(?:-[a-z0-9.]{1,14}){0,3})(?![a-z0-9_-])',
+                  re.IGNORECASE
+              ),
+          ]
+
+          # Split strings glued together without null bytes in Go/Rust .rodata sections
+          GLUED_URL_RE = re.compile(r'(?<=[a-z0-9])(?=https?://)', re.IGNORECASE)
+          GLUED_CAMEL_RE = re.compile(
+              r'(?<=[a-z0-9])(?=(?:Gemini|Claude|GPT|Veo|Imagen|Lyria|Gemma|DeepSeek|Grok|Qwen|Llama|Kimi|Sora|Google|OpenAI|Anthropic|Vertex)(?=[ \-_A-Z0-9]|$))'
+          )
+          GLUED_LOWER_RE = re.compile(
+              r'([a-z0-9])((?:gemini|claude|veo|imagen|lyria|gemma|deepseek|grok|qwen\d|llama|kimi-k|sora)-|gpt-)',
+              re.IGNORECASE
+          )
+          GLUED_END_TOKENS = {
+              'low', 'medium', 'high', 'minimal', 'max', 'xhigh', 'thinking', 'reasoning',
+              'preview', 'exp', 'pro', 'flash', 'lite', 'ultra', 'nano', 'turbo', 'alpha',
+              'beta', 'rc', 'latest', 'live', 'native', 'audio', 'video', 'image', 'tts',
+              'ocr', 'reasoner', 'codex', 'opus', 'sonnet', 'haiku', 'fable', 'instant', 'mythos'
+          }
+          GPT_PREFIX_BLOCKLIST = ('chat', 'mini', 'auto', 'baby', 'bio', 'med', 'web', 'my')
+          TOKEN_SPLIT_RE = re.compile(r'[^a-zA-Z0-9]+')
+
+          def preprocess_glued_strings(line):
+              out = GLUED_URL_RE.sub(' ', line)
+              out = GLUED_CAMEL_RE.sub(' ', out)
+
+              def split_lower(match):
+                  full = match.string
+                  pos = match.start(2)
+                  before_slice = full[max(0, pos - 24):pos]
+                  prev_tok = TOKEN_SPLIT_RE.split(before_slice)[-1]
+                  if not prev_tok:
+                      return match.group(0)
+                  prev_low = prev_tok.lower()
+                  next_raw = match.group(2)
+                  if next_raw.lower() == 'gpt-' and prev_low.endswith(GPT_PREFIX_BLOCKLIST):
+                      return match.group(0)
+                  if prev_tok[-1].isdigit() or prev_low in GLUED_END_TOKENS or (match.group(1).islower() and next_raw[0].isupper()):
+                      return match.group(1) + ' ' + next_raw
+                  return match.group(0)
+
+              return GLUED_LOWER_RE.sub(split_lower, out)
+
+          NOISE_SUFFIX_RE = re.compile(
+              r'-(?:cli|sdk|api|key|auth|oauth|token|config|settings|theme|client|server|error|status|'
+              r'quota|docs|help|version|update|install|proxy|host|port|url|uri|env|flag|cache|dir|path|'
+              r'file|log|test|mock|demo|gif|png|svg|json|xml|yaml|toml|html|css|proto|go|ts|js|py|rs|md|'
+              r'bin|tar|gz|zip|linux|macos|darwin|windows|win32|amd64|arm64|x86|musl|glibc|repo|branch|'
+              r'commit|issue|pr|bot|user|role|tool|schema|header|cookie|session|account|project|billing|'
+              r'pricing|region|endpoint|bucket|table|index|query|button|dialog|modal|panel|tab|page|'
+              r'view|route|menu|icon|color|font|size|width|height|style|class|type|handler|manager|'
+              r'service|factory|builder|parser|worker|runner|driver|adapter|wrapper|helper|util|common|'
+              r'shared|internal|legacy|deprecated|unknown|invalid|missing|default|example|placeholder|'
+              r'sample|dummy|fake|stub|debug|trace|warn|info|fatal|panic|oom|eof|nil|null|none|true|false|'
+              r'enabled|disabled|required|optional|supported|unsupported|format|encoding|mode-toggle|'
+              r'enterprise|workspace|extension|plugin|hook|mcp|prompt|message|thread|history)$'
+          )
+          BAD_EXT_RE = re.compile(r'\.(?:proto|go|ts|js|py|rs|md|json|ya?ml|toml|txt|png|svg|gif|tar|gz|zip|css|html|xml)$')
+          BARE_VER_RE = re.compile(r'^(?:gemini|gpt|veo|imagen|lyria|gemma|claude|grok|sora)-\d$')
+
+          def is_clean_model_id(mid, line, start, end):
+              if len(mid) < 6 or len(mid) > 56:
+                  return False
+              if '..' in mid or mid.endswith('.') or mid.endswith('-'):
+                  return False
+              if BARE_VER_RE.match(mid) or BAD_EXT_RE.search(mid) or NOISE_SUFFIX_RE.search(mid):
+                  return False
+              if mid.startswith(('gemini-api', 'gemini-cli', 'gemini-code-assist')):
+                  return False
+              before = line[max(0, start - 24):start].lower()
+              after = line[end:end + 10].lower()
+              if '://' in before or 'docs/' in before or 'github.com/' in before:
+                  return False
+              if after.startswith(('.com', '.dev', '.google', '.ai')):
+                  return False
+              if after.startswith('/') and not before.endswith('models/'):
+                  return False
+              return True
+
+          def iter_strings(file_path):
+              if shutil.which('strings'):
+                  proc = subprocess.Popen(
+                      ['strings', '-n', '5', file_path],
+                      stdout=subprocess.PIPE,
+                      stderr=subprocess.DEVNULL
+                  )
+                  try:
+                      for raw_line in proc.stdout:
+                          yield raw_line.decode('ascii', errors='ignore')
+                  finally:
+                      proc.stdout.close()
+                      proc.wait()
+              else:
+                  ascii_re = re.compile(rb'[\x20-\x7e]{5,}')
+                  tail_re = re.compile(rb'[\x20-\x7e]+$')
+                  carry = b''
+                  chunk_size = 4 * 1024 * 1024
+                  with open(file_path, 'rb') as f:
+                      while True:
+                          chunk = f.read(chunk_size)
+                          if not chunk:
+                              if carry:
+                                  for m in ascii_re.finditer(carry):
+                                      yield m.group(0).decode('ascii', errors='ignore')
+                              break
+                          data = carry + chunk
+                          tail = tail_re.search(data)
+                          if tail and tail.start() > 0:
+                              cutoff = tail.start()
+                              carry = data[cutoff:]
+                          elif tail and len(data) < 64 * 1024:
+                              carry = data
+                              continue
+                          else:
+                              cutoff = len(data)
+                              carry = b''
+                          for m in ascii_re.finditer(data, 0, cutoff):
+                              yield m.group(0).decode('ascii', errors='ignore')
+
+          # -----------------------------------------------------------------
+          # MAIN PIPELINE
+          # -----------------------------------------------------------------
+          def main():
+              if not INGEST_SECRET:
+                  raise RuntimeError('Secret INGEST_SECRET mancante nelle impostazioni GitHub Actions.')
+              if not INGEST_URL.startswith(('https://', 'http://')):
+                  raise RuntimeError(f'INGEST_URL non valido: {INGEST_URL}')
+
+              # 1. Read current state from Redis via Vercel
+              state_url = f'{INGEST_URL}?state=1&repo={urllib.parse.quote(REPO_KEY)}'
+              state = http_json(state_url, headers={'x-ingest-secret': INGEST_SECRET}, timeout=25, retries=1)
+              if isinstance(state, dict) and state.get('ok') is False:
+                  raise RuntimeError(f'Lettura stato fallita: {redact_secrets(json.dumps(state)[:400])}')
+              initialized = bool(state.get('initialized'))
+              last_tag = str(state.get('lastTag') or '').strip()
+              seen_models = {str(x).lower() for x in (state.get('seenModels') or []) if x}
+              print(f'Stato: initialized={initialized}, last_tag={last_tag!r}, seen={len(seen_models)}')
+
+              # 2. Fetch latest release metadata from GitHub
+              latest_url = f'https://api.github.com/repos/{TARGET_REPO}/releases/latest'
+              try:
+                  release = github_get_json(latest_url)
+              except HttpRequestError as exc:
+                  if exc.status != 404:
+                      raise
+                  # Fallback if repository only publishes pre-releases
+                  releases = github_get_json(f'https://api.github.com/repos/{TARGET_REPO}/releases?per_page=5')
+                  release = next((r for r in (releases or []) if isinstance(r, dict) and not r.get('draft')), None)
+                  if not release:
+                      raise RuntimeError(f'Nessuna release disponibile su {TARGET_REPO}.')
+
+              tag = str(release.get('tag_name') or release.get('name') or '').strip()
+              html_url = str(release.get('html_url') or f'https://github.com/{TARGET_REPO}/releases').strip()
+              published_at = str(release.get('published_at') or release.get('created_at') or '').strip()
+
+              event_ts = None
+              if published_at:
+                  try:
+                      dt = datetime.datetime.fromisoformat(published_at.replace('Z', '+00:00'))
+                      event_ts = int(dt.timestamp() * 1000)
+                  except ValueError:
+                      event_ts = None
+
+              if not tag:
+                  raise RuntimeError('tag_name non trovato nella release GitHub.')
+
+              if initialized and tag == last_tag and not FORCE_SCAN:
+                  print(f'Nessuna nuova release ({tag} già analizzata). Skip download.')
+                  write_step_summary([
+                      f'### Binary Radar — {SOURCE_LABEL}',
+                      f'- Release: `{tag}` (già scansionata, download saltato)'
+                  ])
+                  return
+
+              # 3. Pick Linux x64 tarball asset dynamically
+              assets = release.get('assets') or []
+              asset = pick_asset(assets)
+              if not asset or not asset.get('browser_download_url'):
+                  names = [a.get('name') for a in assets]
+                  raise RuntimeError(f'Nessun archivio Linux .tar.gz trovato in {tag}. Assets: {names}')
+
+              asset_name = str(asset['name'])
+              asset_url = str(asset['browser_download_url'])
+              print(f'Scarico {asset_name} (release {tag})...')
+
+              # 4. Download, extract and scan binaries
+              found = set()
+              with tempfile.TemporaryDirectory() as tmpdir:
+                  archive_path = os.path.join(tmpdir, asset_name)
+                  extract_dir = os.path.join(tmpdir, 'extracted')
+                  os.makedirs(extract_dir, exist_ok=True)
+
+                  try:
+                      subprocess.run(
+                          ['curl', '-fsSL', '--retry', '3', '--retry-delay', '2',
+                           '--connect-timeout', '15', '--max-time', '180',
+                           '-o', archive_path, asset_url],
+                          check=True
+                      )
+                      subprocess.run(
+                          ['tar', '-xzf', archive_path, '--no-same-owner', '-C', extract_dir],
+                          check=True
+                      )
+                  except subprocess.CalledProcessError as exc:
+                      raise RuntimeError(f'Comando fallito ({exc.cmd[0]}, exit {exc.returncode})') from exc
+
+                  candidates = []
+                  for root, _, files in os.walk(extract_dir):
+                      for fn in files:
+                          fp = os.path.join(root, fn)
+                          if os.path.islink(fp):
+                              continue
+                          try:
+                              sz = os.path.getsize(fp)
+                          except OSError:
+                              continue
+                          if sz >= 1_000_000:
+                              candidates.append((sz, fp))
+
+                  candidates.sort(reverse=True)
+                  if not candidates:
+                      raise RuntimeError('Nessun binario >= 1 MB trovato nell archivio.')
+
+                  for sz, fp in candidates[:3]:
+                      print(f'Scansiono {os.path.basename(fp)} ({sz // (1024 * 1024)} MB)...')
+                      for raw_line in iter_strings(fp):
+                          if not any(k in raw_line.lower() for k in FAST_KEYWORDS):
+                              continue
+                          line_norm = preprocess_glued_strings(raw_line)
+                          for pat in PATTERNS:
+                              for m in pat.finditer(line_norm):
+                                  mid = m.group(1).strip('.-').lower()
+                                  if is_clean_model_id(mid, line_norm, m.start(1), m.end(1)):
+                                      found.add(mid)
+
+              sorted_found = sorted(found)
+              print(f'Codici modello individuati in {tag}: {len(sorted_found)}')
+              for mid in sorted_found[:40]:
+                  print(f'  - {mid}')
+              if len(sorted_found) > 40:
+                  print(f'  ... (+{len(sorted_found) - 40} altri)')
+
+              # 5. Send seed / alert / heartbeat to /api/ingest
+              if not initialized:
+                  if len(sorted_found) > 500:
+                      print(f'Avviso: trovati {len(sorted_found)} ID, seed limitato ai primi 500.')
+                  res = post_ingest({
+                      'repo': REPO_KEY,
+                      'source': SOURCE_LABEL,
+                      'tag': tag,
+                      'url': html_url,
+                      'timestamp': event_ts,
+                      'mode': 'seed',
+                      'models': sorted_found[:500]
+                  })
+                  print('SEED completato:', json.dumps(res))
+                  write_step_summary([
+                      f'### Binary Radar — {SOURCE_LABEL}',
+                      f'- Modalità: **SEED** silenzioso',
+                      f'- Release: `{tag}`',
+                      f'- Codici salvati nello storico: **{len(sorted_found[:500])}**'
+                  ])
+              else:
+                  new_ids = [m for m in sorted_found if m not in seen_models]
+                  print(f'Nuovi codici rispetto allo storico: {len(new_ids)} -> {new_ids}')
+                  if new_ids:
+                      if len(new_ids) > 100:
+                          print(f'Avviso: trovati {len(new_ids)} nuovi ID, invio limitato ai primi 100.')
+                      res = post_ingest({
+                          'repo': REPO_KEY,
+                          'source': SOURCE_LABEL,
+                          'tag': tag,
+                          'url': html_url,
+                          'timestamp': event_ts,
+                          'mode': 'alert',
+                          'models': new_ids[:100]
+                      })
+                      print('ALERT inviato:', json.dumps(res))
+                      write_step_summary([
+                          f'### Binary Radar — {SOURCE_LABEL}',
+                          f'- Modalità: **ALERT** (`{len(new_ids)}` nuovi codici)',
+                          f'- Release: `{tag}`',
+                          '- Nuovi ID: ' + ', '.join(f'`{m}`' for m in new_ids[:20])
+                      ])
+                  else:
+                      res = post_ingest({
+                          'repo': REPO_KEY,
+                          'source': SOURCE_LABEL,
+                          'tag': tag,
+                          'url': html_url,
+                          'timestamp': event_ts,
+                          'mode': 'heartbeat'
+                      })
+                      print('HEARTBEAT inviato:', json.dumps(res))
+                      write_step_summary([
+                          f'### Binary Radar — {SOURCE_LABEL}',
+                          f'- Modalità: **HEARTBEAT** (0 nuovi codici)',
+                          f'- Release: `{tag}` (`{len(sorted_found)}` ID totali)'
+                      ])
+
+          if __name__ == '__main__':
+              try:
+                  main()
+              except Exception as exc:
+                  print(f'ERROR: {redact_secrets(exc)}', file=sys.stderr)
+                  sys.exit(1)
+          PY
