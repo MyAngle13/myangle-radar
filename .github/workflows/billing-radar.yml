@@ -1,0 +1,333 @@
+name: Billing Radar (Google Cloud SKUs)
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: billing-radar-gcp
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  scan-billing-skus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Scan public Google Cloud Billing SKUs for AI models
+        env:
+          INGEST_URL: ${{ secrets.MYANGLE_INGEST_URL || 'https://my-angle-private.vercel.app/api/ingest' }}
+          INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
+          GCP_BILLING_API_KEY: ${{ secrets.GCP_BILLING_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          DEFAULT_INGEST_URL = 'https://my-angle-private.vercel.app/api/ingest'
+          INGEST_URL = (os.environ.get('INGEST_URL') or DEFAULT_INGEST_URL).strip().rstrip('/')
+          INGEST_SECRET = os.environ.get('INGEST_SECRET', '').strip()
+          API_KEY = os.environ.get('GCP_BILLING_API_KEY', '').strip()
+          PRICING_URL = 'https://cloud.google.com/vertex-ai/generative-ai/pricing'
+          UA = 'MyAngle-BillingRadar/1.0 (+https://my-angle-private.vercel.app)'
+
+          SERVICES = [
+              ('C7E2-9256-1C43', 'Vertex AI'),
+              ('AEFD-7695-64FA', 'Gemini API'),
+          ]
+
+          CODENAMES = (
+              r'helium|hydrogen|carbon|neon|titanium|krypton|argon|'
+              r'sodium|silicon|phosphorus|sulfur|chlorine|cobalt|nickel|'
+              r'copper|zinc|gallium|germanium|xenon|radium|mercury|platinum|obsidian'
+          )
+
+          MODEL_PATTERNS = [
+              re.compile(rf'\b(gemini\s+(?:\d+(?:\.\d+)?|{CODENAMES}|omni)(?:\s+(?:flash\s+lite|flash|pro|ultra|nano|live|lite|mini|preview|exp))?)\b', re.IGNORECASE),
+              re.compile(r'\b(veo\s+\d+(?:\.\d+)?(?:\s+(?:fast|flash|pro|lite))?)\b', re.IGNORECASE),
+              re.compile(r'\b(imagen\s+\d+(?:\.\d+)?(?:\s+(?:fast|ultra|pro|lite))?)\b', re.IGNORECASE),
+              re.compile(r'\b(lyria\s+\d+(?:\.\d+)?)\b', re.IGNORECASE),
+              re.compile(r'\b(gemma\s+\d+(?:\.\d+)?(?:\s+\d+b)?)\b', re.IGNORECASE),
+              re.compile(r'\b(claude\s+(?:opus|sonnet|haiku|fable|mythos)\s+\d+(?:\.\d+)?)\b', re.IGNORECASE),
+              re.compile(r'\b(claude\s+\d+(?:\.\d+)?\s+(?:opus|sonnet|haiku|fable|mythos))\b', re.IGNORECASE),
+              re.compile(r'\b(codemender(?:\s+\d+(?:\.\d+)?)?)\b', re.IGNORECASE),
+          ]
+
+          def redact_secrets(text):
+              out = str(text or '')
+              for secret in (INGEST_SECRET, API_KEY):
+                  if secret and len(secret) >= 6:
+                      out = out.replace(secret, '***')
+              return out
+
+          def write_step_summary(lines):
+              summary_path = os.environ.get('GITHUB_STEP_SUMMARY', '').strip()
+              if not summary_path:
+                  return
+              try:
+                  with open(summary_path, 'a', encoding='utf-8') as f:
+                      f.write('\n'.join(lines) + '\n')
+              except OSError:
+                  pass
+
+          def http_json(url, method='GET', headers=None, payload=None, timeout=30, retries=1):
+              hdrs = {'User-Agent': UA, 'Accept': 'application/json'}
+              if headers:
+                  hdrs.update(headers)
+              data = None
+              if payload is not None:
+                  data = json.dumps(payload).encode('utf-8')
+                  hdrs['Content-Type'] = 'application/json'
+
+              last_err = None
+              for attempt in range(retries + 1):
+                  req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+                  try:
+                      with urllib.request.urlopen(req, timeout=timeout) as resp:
+                          raw = resp.read().decode('utf-8', errors='replace')
+                      return json.loads(raw)
+                  except urllib.error.HTTPError as exc:
+                      body_raw = ''
+                      try:
+                          body_raw = exc.read().decode('utf-8', errors='replace')
+                      except Exception:
+                          body_raw = ''
+                      clean_body = redact_secrets(body_raw[:400].replace('\n', ' ').strip())
+                      err = RuntimeError(f'HTTP {exc.code} su {redact_secrets(url)} -> {clean_body}')
+                      if exc.code in (429, 502, 503, 504) and attempt < retries:
+                          last_err = err
+                          time.sleep(2)
+                          continue
+                      raise err from exc
+                  except (urllib.error.URLError, TimeoutError) as exc:
+                      reason = exc.reason if hasattr(exc, 'reason') else exc
+                      last_err = RuntimeError(f'Errore di rete su {redact_secrets(url)}: {redact_secrets(reason)}')
+                      if attempt < retries:
+                          time.sleep(2)
+                          continue
+                      raise last_err from exc
+              raise last_err
+
+          def post_ingest(payload):
+              res = http_json(
+                  INGEST_URL,
+                  method='POST',
+                  headers={'x-ingest-secret': INGEST_SECRET},
+                  payload=payload,
+                  timeout=30,
+                  retries=1
+              )
+              if isinstance(res, dict) and res.get('ok') is False:
+                  raise RuntimeError(f'Ingest ha risposto ok=false: {redact_secrets(json.dumps(res)[:400])}')
+              return res
+
+          def extract_model_label(description):
+              text = str(description or '').strip()
+              if not text:
+                  return None
+              for pat in MODEL_PATTERNS:
+                  m = pat.search(text)
+                  if m:
+                      raw = re.sub(r'\s+', ' ', m.group(1)).strip()
+                      words = []
+                      for w in raw.split(' '):
+                          words.append(w.upper() if re.match(r'^\d+b$', w, re.I) else w.capitalize())
+                      label = ' '.join(words)
+                      key = re.sub(r'[^a-z0-9]+', '-', label.lower()).strip('-')
+                      return key, label
+              return None
+
+          def extract_price_per_million(sku):
+              pricing_info = sku.get('pricingInfo') or []
+              if not pricing_info:
+                  return None
+              expr = pricing_info[0].get('pricingExpression') or {}
+              unit_desc = str(expr.get('usageUnitDescription') or '').lower()
+              if 'token' not in unit_desc and 'count' not in unit_desc and 'character' not in unit_desc:
+                  return None
+              tiered = expr.get('tieredRates') or []
+              for tier in tiered:
+                  up = tier.get('unitPrice') or {}
+                  units = float(up.get('units') or 0)
+                  nanos = float(up.get('nanos') or 0)
+                  val = units + (nanos / 1e9)
+                  if val <= 0:
+                      continue
+                  if 'million' in unit_desc:
+                      return round(val, 4)
+                  if '1000' in unit_desc or 'kilo' in unit_desc:
+                      return round(val * 1000.0, 4)
+                  if 'token' in unit_desc:
+                      return round(val * 1_000_000.0, 4)
+              return None
+
+          def fetch_service_skus(service_id):
+              skus = []
+              page_token = ''
+              pages = 0
+              while pages < 12:
+                  pages += 1
+                  params = {'key': API_KEY, 'pageSize': '5000'}
+                  if page_token:
+                      params['pageToken'] = page_token
+                  url = f'https://cloudbilling.googleapis.com/v1/services/{urllib.parse.quote(service_id)}/skus?{urllib.parse.urlencode(params)}'
+                  data = http_json(url, timeout=35, retries=1)
+                  batch = data.get('skus') or []
+                  skus.extend(batch)
+                  page_token = str(data.get('nextPageToken') or '').strip()
+                  if not page_token:
+                      break
+              return skus
+
+          def main():
+              if not INGEST_SECRET:
+                  raise RuntimeError('Secret INGEST_SECRET mancante nelle impostazioni GitHub Actions.')
+              if not API_KEY:
+                  raise RuntimeError('Secret GCP_BILLING_API_KEY mancante nelle impostazioni GitHub Actions.')
+
+              # 1. Read current state from Redis via Vercel
+              state_url = f'{INGEST_URL}?state=1&kind=billing'
+              state = http_json(state_url, headers={'x-ingest-secret': INGEST_SECRET}, timeout=25, retries=1)
+              initialized = bool(state.get('initialized'))
+              seen_keys = {str(x).lower() for x in (state.get('seenKeys') or []) if x}
+              print(f'Stato billing: initialized={initialized}, seen={len(seen_keys)}')
+
+              # 2. Fetch public SKU catalog from Google Cloud Billing API
+              total_skus = 0
+              grouped = {}
+              for service_id, service_label in SERVICES:
+                  skus = fetch_service_skus(service_id)
+                  total_skus += len(skus)
+                  print(f'Letti {len(skus)} SKU da {service_label} ({service_id})')
+
+                  for sku in skus:
+                      desc = str(sku.get('description') or '')
+                      match = extract_model_label(desc)
+                      if not match:
+                          continue
+                      key, label = match
+                      bucket = grouped.get(key)
+                      if bucket is None:
+                          bucket = {'label': label, 'counts': {}, 'prices_in': [], 'prices_out': []}
+                          grouped[key] = bucket
+                      bucket['counts'][service_label] = bucket['counts'].get(service_label, 0) + 1
+
+                      price = extract_price_per_million(sku)
+                      if price is not None:
+                          low = desc.lower()
+                          if 'output' in low:
+                              bucket['prices_out'].append(price)
+                          elif 'input' in low and 'cache' not in low and 'cached' not in low:
+                              bucket['prices_in'].append(price)
+
+              all_keys = sorted(grouped.keys())
+              print(f'Modelli AI estratti dal listino: {len(all_keys)} (su {total_skus} SKU totali)')
+
+              # 3. First run: silent seed
+              if not initialized:
+                  res = post_ingest({
+                      'kind': 'billing',
+                      'mode': 'seed',
+                      'keys': all_keys[:1000],
+                      'totalSkus': total_skus
+                  })
+                  print('SEED completato:', json.dumps(res))
+                  write_step_summary([
+                      '### Billing Radar — Google Cloud SKUs',
+                      '- Modalità: **SEED** silenzioso',
+                      f'- Modelli salvati: **{len(all_keys)}** (da **{total_skus}** SKU)'
+                  ])
+                  return
+
+              # 4. Subsequent runs: alert only on brand-new models
+              variant_suffix_re = re.compile(
+                  r'-(?:qcd|exp|preview|latest|free|beta|alpha|online|batch|tee|vertex|studio|\d{3}|202\d{4,6}|202\d-\d{2}-\d{2}|v\d+|rc\d*)$',
+                  re.IGNORECASE
+              )
+
+              def is_variant_of_seen(key, seen_set):
+                  candidate = str(key or '').strip().lower()
+                  while variant_suffix_re.search(candidate):
+                      nxt = variant_suffix_re.sub('', candidate)
+                      if not nxt or nxt == candidate:
+                          break
+                      candidate = nxt
+                      if candidate in seen_set:
+                          return True
+                  return False
+
+              raw_new_keys = [k for k in all_keys if k not in seen_keys]
+              skipped_variants = [k for k in raw_new_keys if is_variant_of_seen(k, seen_keys)]
+              new_keys = [k for k in raw_new_keys if k not in skipped_variants]
+              if skipped_variants:
+                  print(f'Varianti tecniche ignorate (base già vista): {skipped_variants}')
+              print(f'Nuovi modelli nel listino rispetto allo storico: {len(new_keys)} -> {new_keys}')
+
+              if not new_keys:
+                  res = post_ingest({
+                      'kind': 'billing',
+                      'mode': 'heartbeat',
+                      'totalSkus': total_skus
+                  })
+                  print('HEARTBEAT inviato:', json.dumps(res))
+                  write_step_summary([
+                      '### Billing Radar — Google Cloud SKUs',
+                      '- Modalità: **HEARTBEAT** (0 nuovi modelli)',
+                      f'- SKU analizzati: **{total_skus}**'
+                  ])
+                  return
+
+              items = []
+              for k in new_keys[:20]:
+                  g = grouped[k]
+                  counts_txt = ' · '.join(f'{svc}: {cnt} SKU' for svc, cnt in sorted(g['counts'].items()))
+                  price_bits = []
+                  if g['prices_in']:
+                      min_in = min(g['prices_in'])
+                      price_bits.append(f'in ${min_in:g}/1M')
+                  if g['prices_out']:
+                      min_out = min(g['prices_out'])
+                      price_bits.append(f'out ${min_out:g}/1M')
+                  joined_prices = ' · '.join(price_bits)
+                  price_txt = f' — {joined_prices}' if price_bits else ''
+                  lbl = g['label']
+                  title = f'Google Cloud SKUs: {lbl} ({counts_txt}){price_txt}'
+                  items.append({
+                      'id': k,
+                      'label': lbl,
+                      'title': title,
+                      'url': PRICING_URL,
+                      'timestamp': int(time.time() * 1000)
+                  })
+
+              res = post_ingest({
+                  'kind': 'billing',
+                  'mode': 'alert',
+                  'source': 'Google Cloud SKUs',
+                  'items': items,
+                  'totalSkus': total_skus
+              })
+              print('ALERT inviato:', json.dumps(res))
+              write_step_summary([
+                  '### Billing Radar — Google Cloud SKUs',
+                  f'- Modalità: **ALERT** ({len(items)} nuovi modelli)',
+                  '- Modelli: ' + ', '.join(f'`{it["label"]}`' for it in items)
+              ])
+
+          if __name__ == '__main__':
+              try:
+                  main()
+              except Exception as exc:
+                  print(f'ERROR: {redact_secrets(exc)}', file=sys.stderr)
+                  sys.exit(1)
+          PY
