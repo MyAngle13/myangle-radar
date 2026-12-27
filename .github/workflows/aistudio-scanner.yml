@@ -1,0 +1,912 @@
+# ==============================================================================
+# MY ANGLE — SCANNER RADAR 24/7 (v4.2 · ogni 60 min · ~744 min/mese gratis)
+# Moduli attivi:
+#   1. Google AI Studio (bundle JS + agenti nascosti)
+#   2. SDK & CLI npm (Gemini CLI, Claude Code, Codex CLI + SDK ufficiali)
+#   3. SDK Python PyPI (google-genai, openai, anthropic)
+#   4. Schemi API ufficiali GitHub (googleapis Gemini/Vertex + openai-openapi)
+#   5. Antigravity CLI & SDK (commit + diff per codici/varianti tipo Neon-S)
+#   6. Avvistamenti Community Reddit (test A/B, stealth & leak con spiegazione)
+# ==============================================================================
+
+name: My Angle — AI Studio & SDK Scanner
+
+on:
+  schedule:
+    - cron: '15 * * * *'
+  workflow_dispatch:
+
+jobs:
+  scan-leaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ripristina snapshot precedente dalla cache
+        uses: actions/cache@v4
+        with:
+          path: data/aistudio_snapshot.json
+          key: aistudio-snapshot-${{ github.run_id }}
+          restore-keys: |
+            aistudio-snapshot-
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Esegui Scanner v4.2 (AI Studio + CLI/SDK + PyPI + Schemi + Antigravity + Reddit)
+        env:
+          WEBHOOK_URL: ${{ secrets.MYANGLE_WEBHOOK_URL || 'https://my-angle-private.vercel.app/api/check' }}
+          WEBHOOK_SECRET: ${{ secrets.MYANGLE_WEBHOOK_SECRET || '' }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cat << 'EOF' > /tmp/aistudio_scanner.mjs
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import zlib from 'node:zlib';
+
+          // ===================================================================
+          // 1. CONFIGURAZIONE & PATTERN
+          // ===================================================================
+          const SNAPSHOT_PATH = path.resolve('data/aistudio_snapshot.json');
+          const WEBHOOK_URL = process.env.WEBHOOK_URL || 'https://my-angle-private.vercel.app/api/check';
+          const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || '';
+          const GITHUB_TOKEN = process.env.GITHUB_TOKEN || '';
+          const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+          const REDDIT_USER_AGENT = 'MyAngleRadar/4.2 (automated-ai-leak-monitor)';
+
+          const NPM_PACKAGES = [
+            '@google/genai',
+            '@google/gemini-cli',
+            'openai',
+            '@openai/codex',
+            '@anthropic-ai/sdk',
+            '@anthropic-ai/claude-code'
+          ];
+
+          const PYPI_PACKAGES = [
+            'google-genai',
+            'openai',
+            'anthropic'
+          ];
+
+          const GITHUB_SCHEMA_TARGETS = [
+            {
+              id: 'googleapis-gemini',
+              repo: 'googleapis/googleapis',
+              path: 'google/ai/generativelanguage',
+              label: 'Google Gemini API Spec',
+              keyPrefix: 'sdk:googleapis-gemini',
+              commitPrefix: 'commit:googleapis-gemini',
+              requireKeyword: false
+            },
+            {
+              id: 'googleapis-vertex',
+              repo: 'googleapis/googleapis',
+              path: 'google/cloud/aiplatform',
+              label: 'Google Vertex AI Spec',
+              keyPrefix: 'vertex:model',
+              commitPrefix: 'vertex:spec',
+              requireKeyword: true
+            },
+            {
+              id: 'openai-openapi',
+              repo: 'openai/openai-openapi',
+              path: '',
+              label: 'OpenAI OpenAPI Spec',
+              keyPrefix: 'sdk:openai-openapi',
+              commitPrefix: 'commit:openai-openapi',
+              requireKeyword: false
+            },
+            {
+              id: 'antigravity-cli',
+              repo: 'google-antigravity/antigravity-cli',
+              path: '',
+              label: 'Antigravity CLI',
+              keyPrefix: 'sdk:antigravity-cli',
+              commitPrefix: 'commit:antigravity-cli',
+              requireKeyword: true
+            },
+            {
+              id: 'antigravity-sdk',
+              repo: 'google-antigravity/antigravity-sdk-python',
+              path: '',
+              label: 'Antigravity SDK',
+              keyPrefix: 'sdk:antigravity-sdk',
+              commitPrefix: 'commit:antigravity-sdk',
+              requireKeyword: true
+            }
+          ];
+
+          const REDDIT_SUBS = ['Bard', 'singularity', 'LocalLLaMA', 'OpenAI', 'ClaudeAI'];
+
+          const MODEL_REGEXES = [
+            /\b(gemini-[0-9a-z][a-z0-9._-]{2,45})\b/gi,
+            /\b(gemma-[0-9][a-z0-9._-]{2,38})\b/gi,
+            /\b(veo-[0-9][a-z0-9._-]{2,35})\b/gi,
+            /\b(imagen-[0-9][a-z0-9._-]{2,35})\b/gi,
+            /\b(lyria-[0-9a-z._-]{2,35})\b/gi,
+            /\b(neon-[a-z0-9._-]{1,20})\b/gi,
+            /\b(gpt-[456][a-z0-9._-]{1,35})\b/gi,
+            /\b(gpt-live-[0-9][a-z0-9._-]{0,25})\b/gi,
+            /\b(o[345]-(?:mini|pro|preview|high|low|deep-research)[a-z0-9._-]{0,25})\b/gi,
+            /\b(sora-[0-9][a-z0-9._-]{1,30})\b/gi,
+            /\b(claude-(?:opus|sonnet|haiku|mythos|fable|[345])[a-z0-9._-]{2,40})\b/gi,
+            /\b(grok-[345][a-z0-9._-]{1,30})\b/gi,
+            /\b(deepseek-(?:r|v)[0-9][a-z0-9._-]{1,30})\b/gi,
+            /\b(qwen-?[34][a-z0-9._-]{1,30})\b/gi,
+            /\b(kimi-k[0-9][a-z0-9._-]{1,30})\b/gi
+          ];
+
+          const AGENT_FEATURE_REGEX = /\b([A-Z][a-z]{2,18}Agent(?:Service|Config|Manager|Mode)?)\b/g;
+
+          const SCHEMA_SIGNAL_KEYWORD_RE = /\b(gemini|gemma|veo|imagen|lyria|neon|argon|helium|hydrogen|carbon|antigravity|gpt|astra|sol|terra|luna|sora|o3|o4|o5|claude|mythos|fable|model|reasoning|thinking|realtime|audio|video|image|live|agent|tool|batch|responses|cache|context|token)\b/i;
+          const SCHEMA_CHORE_RE = /^(?:chore|docs|style|ci|test|refactor|revert|merge|bump)\b/i;
+
+          // Filtri precisi per Reddit: solo avvistamenti reali (test A/B, stealth, leak, codename)
+          const REDDIT_ENTITY_RE = /\b(antigravity|gemini(?:\s*\d|\s+neon|\s+argon|\s+helium|\s+hydrogen|\s+carbon|\s+live|\s+ultra|\s+pro|\s+flash)?|neon-?s\b|ai\s*studio|aistudio|veo\s*\d|imagen\s*\d|gpt-?[56]|gpt\s+live|astra\b|chatgpt|openai|codex|sora\s*\d|claude(?:\s*\d|\s+opus|\s+sonnet|\s+haiku|\s+mythos|\s+fable)?|anthropic|lmarena|arena\s*ai|chatbot\s*arena|openrouter|grok\s*[345]|deepseek|qwen\s*[34]|kimi\s*k\d)\b/i;
+          const REDDIT_SIGNAL_RE = /\b(a\/b\s*test\w*|ab\s*test\w*|spotted|leak(?:s|ed|ing)?|stealth|codename|unreleased|hidden\s+(?:model|feature|mode|setting|toggle)|secret\s+(?:model|feature)|new\s+model\s+(?:in|on|spotted|testing|rolling)|rolling\s+out|silently|quietly\s+(?:added|updated|testing|switched)|behind\s+the\s+scenes|teardown|apk\s+teardown|system\s+prompt\s+leak|new\s+checkpoint|new\s+endpoint|switched\s+to\s+a\s+new|neon-?s\b)\b/i;
+          const REDDIT_NOISE_TITLE_RE = /^(?:how\s+(?:do|can|to)|anyone\s+else|is\s+(?:it|chatgpt|claude|gemini)\s+down|help\b|question\b|meme\b|funny\b|rant\b|why\s+(?:is|does|did|are)|what\s+(?:is|are)\s+your|unpopular\s+opinion|hot\s+take|my\s+experience|which\s+(?:one|model)\s+should|looking\s+for|need\s+help|psa\s*:\s*don'?t)\b/i;
+
+          const NOISE_SET = new Set([
+            'useragent', 'httpagent', 'httpsagent', 'keepaliveagent',
+            'globalagent', 'proxyagent', 'fetchagent', 'defaultagent',
+            'baseagent', 'testagent', 'mockagent', 'customagent',
+            'gemini-api', 'gemini-pro-vision', 'gemini-docs', 'gemini-logo',
+            'gemini-cli', 'gpt-4-vision', 'claude-api', 'claude-code',
+            'neon-blue', 'neon-green', 'neon-pink', 'neon-glow', 'neon-light', 'neon-sign'
+          ]);
+
+          // ===================================================================
+          // 2. UTILITY (FETCH, PULIZIA, ESTRAZIONE)
+          // ===================================================================
+          async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), timeoutMs);
+            try {
+              return await fetch(url, {
+                ...options,
+                signal: controller.signal,
+                headers: {
+                  'User-Agent': USER_AGENT,
+                  'Accept-Language': 'en-US,en;q=0.9',
+                  ...(options.headers || {})
+                }
+              });
+            } finally {
+              clearTimeout(timer);
+            }
+          }
+
+          function ghHeaders() {
+            const h = {
+              Accept: 'application/vnd.github+json',
+              'User-Agent': 'MyAngle-Radar-Scanner/4.2'
+            };
+            if (GITHUB_TOKEN) h.Authorization = `Bearer ${GITHUB_TOKEN}`;
+            return h;
+          }
+
+          function decodeHtmlEntities(str) {
+            return String(str || '')
+              .replace(/&amp;/g, '&')
+              .replace(/&lt;/g, '<')
+              .replace(/&gt;/g, '>')
+              .replace(/&quot;/g, '"')
+              .replace(/&#39;/g, "'")
+              .replace(/&#x27;/g, "'")
+              .replace(/&nbsp;/g, ' ')
+              .replace(/&#(\d+);/g, (_, n) => {
+                const code = parseInt(n, 10);
+                return Number.isFinite(code) ? String.fromCharCode(code) : '';
+              });
+          }
+
+          function stripHtmlAndRedditNoise(rawHtml) {
+            const decoded = decodeHtmlEntities(decodeHtmlEntities(rawHtml || ''));
+            return decoded
+              .replace(/<!--[\s\S]*?-->/g, ' ')
+              .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+              .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+              .replace(/<br\s*\/?>/gi, ' ')
+              .replace(/<\/(?:p|div|li|h[1-6]|tr)>/gi, ' ')
+              .replace(/<[^>]+>/g, ' ')
+              .replace(/submitted\s+by\s+\/?u\/[a-z0-9_-]+[\s\S]*$/i, '')
+              .replace(/\[link\]\s*\[comments\]/gi, '')
+              .replace(/https?:\/\/\S+/gi, '')
+              .replace(/\s+/g, ' ')
+              .trim();
+          }
+
+          function truncateSmart(str, maxLen = 460) {
+            const s = String(str || '').replace(/\s+/g, ' ').trim();
+            if (s.length <= maxLen) return s;
+            const cut = s.slice(0, maxLen);
+            const lastSp = cut.lastIndexOf(' ');
+            return (lastSp > Math.floor(maxLen * 0.65) ? cut.slice(0, lastSp) : cut).replace(/[,;:\-–—]+$/, '').trim() + '…';
+          }
+
+          function cleanModelId(raw) {
+            const id = String(raw || '').toLowerCase().replace(/[._-]+$/, '').trim();
+            if (id.length < 6 || id.length > 52) return null;
+            if (NOISE_SET.has(id)) return null;
+            if (/\.(js|mjs|cjs|ts|py|proto|yaml|yml|css|svg|png|jpg|webp|json|html|map|woff2?|md|txt)$/i.test(id)) return null;
+            if (/-(icon|logo|badge|color|font|button|card|panel|modal|theme|style|test|mock|example|placeholder|schema|type|config|error|helper|util)$/i.test(id)) return null;
+            if (/^[a-z]+-\d+\.\d+\.\d+$/.test(id)) return null;
+            return id;
+          }
+
+          function extractSignalsFromText(text, includeAgents = false) {
+            const models = new Set();
+            const agents = new Set();
+            const content = String(text || '');
+
+            for (const re of MODEL_REGEXES) {
+              re.lastIndex = 0;
+              let m;
+              while ((m = re.exec(content)) !== null) {
+                const cleaned = cleanModelId(m[1]);
+                if (cleaned) models.add(cleaned);
+              }
+            }
+
+            if (includeAgents) {
+              AGENT_FEATURE_REGEX.lastIndex = 0;
+              let am;
+              while ((am = AGENT_FEATURE_REGEX.exec(content)) !== null) {
+                const name = am[1];
+                if (!NOISE_SET.has(name.toLowerCase()) && name.length >= 7) {
+                  agents.add(name);
+                }
+              }
+            }
+
+            return { models, agents };
+          }
+
+          // ===================================================================
+          // 3. SCANNER 1 — GOOGLE AI STUDIO (JS BUNDLES)
+          // ===================================================================
+          async function scanGoogleAiStudio() {
+            const foundModels = new Set();
+            const foundAgents = new Set();
+            let bundlesScanned = 0;
+
+            try {
+              const res = await fetchWithTimeout('https://aistudio.google.com/', {}, 15000);
+              if (!res.ok) throw new Error(`HTTP ${res.status}`);
+              const html = await res.text();
+
+              const inlineSig = extractSignalsFromText(html, true);
+              inlineSig.models.forEach((x) => foundModels.add(x));
+              inlineSig.agents.forEach((x) => foundAgents.add(x));
+
+              const scriptUrls = new Set();
+              const srcRe = /<script[^>]+src=["']([^"']+)["']/gi;
+              let sm;
+              while ((sm = srcRe.exec(html)) !== null) {
+                try {
+                  const full = new URL(sm[1], 'https://aistudio.google.com/').href;
+                  if (/\.(?:m?js)(?:\?|$)/i.test(full) || /gstatic\.com|aistudio\.google\.com/i.test(full)) {
+                    scriptUrls.add(full);
+                  }
+                } catch (_) {}
+              }
+
+              const targets = Array.from(scriptUrls).slice(0, 25);
+              const settled = await Promise.allSettled(
+                targets.map(async (url) => {
+                  const r = await fetchWithTimeout(url, {}, 12000);
+                  if (!r.ok) return '';
+                  return await r.text();
+                })
+              );
+
+              for (const item of settled) {
+                if (item.status !== 'fulfilled' || !item.value) continue;
+                bundlesScanned++;
+                const sig = extractSignalsFromText(item.value, true);
+                sig.models.forEach((x) => foundModels.add(x));
+                sig.agents.forEach((x) => foundAgents.add(x));
+              }
+            } catch (err) {
+              console.error('[AI Studio] Errore scansione:', err.message || err);
+            }
+
+            return {
+              models: Array.from(foundModels).sort(),
+              agents: Array.from(foundAgents).sort(),
+              bundlesScanned
+            };
+          }
+
+          // ===================================================================
+          // 4. SCANNER 2 — SDK & CLI UFFICIALI NPM
+          // ===================================================================
+          async function scanNpmSdks(prevSdkVersions) {
+            const currentVersions = { ...(prevSdkVersions || {}) };
+            const foundAllModels = new Set();
+            const alertableModels = new Set();
+
+            for (const pkg of NPM_PACKAGES) {
+              try {
+                const encoded = pkg.startsWith('@') ? `@${encodeURIComponent(pkg.slice(1))}` : encodeURIComponent(pkg);
+                const res = await fetchWithTimeout(`https://registry.npmjs.org/${encoded}`, {}, 12000);
+                if (!res.ok) continue;
+                const meta = await res.json();
+                const distTags = meta['dist-tags'] || {};
+
+                const interestingTags = Object.entries(distTags).filter(([tag]) =>
+                  /^(latest|next|beta|canary|alpha|rc)$/i.test(tag)
+                );
+
+                const pkgHadBaseline = Object.keys(prevSdkVersions || {}).some((k) => k.startsWith(`${pkg}@`));
+
+                for (const [tag, ver] of interestingTags) {
+                  const tagKey = `${pkg}@${tag}`;
+                  const prevVer = currentVersions[tagKey];
+                  currentVersions[tagKey] = ver;
+
+                  if (prevVer !== ver) {
+                    const verObj = meta.versions && meta.versions[ver];
+                    const tarballUrl = verObj && verObj.dist && verObj.dist.tarball;
+                    if (tarballUrl) {
+                      try {
+                        const tarRes = await fetchWithTimeout(tarballUrl, {}, 24000);
+                        if (tarRes.ok) {
+                          const gzBuf = Buffer.from(await tarRes.arrayBuffer());
+                          const rawText = zlib.gunzipSync(gzBuf).toString('latin1');
+                          const sig = extractSignalsFromText(rawText, false);
+                          sig.models.forEach((m) => {
+                            const entry = `${pkg}:${m}`;
+                            foundAllModels.add(entry);
+                            if (pkgHadBaseline) alertableModels.add(entry);
+                          });
+                        }
+                      } catch (tarErr) {
+                        console.warn(`[npm] Errore tarball ${pkg}@${ver}:`, tarErr.message);
+                      }
+                    }
+                  }
+                }
+              } catch (err) {
+                console.error(`[npm] Errore controllo ${pkg}:`, err.message || err);
+              }
+            }
+
+            return {
+              versions: currentVersions,
+              models: Array.from(foundAllModels).sort(),
+              alertableModels: Array.from(alertableModels).sort()
+            };
+          }
+
+          // ===================================================================
+          // 5. SCANNER 3 — SDK PYTHON PYPI
+          // ===================================================================
+          async function scanPypiSdks(prevPypiVersions) {
+            const currentVersions = { ...(prevPypiVersions || {}) };
+            const foundAllModels = new Set();
+            const alertableModels = new Set();
+
+            for (const pkg of PYPI_PACKAGES) {
+              try {
+                const res = await fetchWithTimeout(`https://pypi.org/pypi/${encodeURIComponent(pkg)}/json`, {}, 12000);
+                if (!res.ok) continue;
+                const meta = await res.json();
+                const releases = meta.releases || {};
+
+                const candidates = [];
+                if (meta.info && meta.info.version) candidates.push({ tag: 'latest', ver: meta.info.version });
+
+                let latestPreVer = null;
+                let latestPreTime = 0;
+                for (const [ver, files] of Object.entries(releases)) {
+                  if (!Array.isArray(files) || files.length === 0) continue;
+                  if (!/(?:a|b|rc|dev)\d*$/i.test(ver)) continue;
+                  const ts = Date.parse(files[0].upload_time_iso_8601 || '') || 0;
+                  if (ts > latestPreTime) {
+                    latestPreTime = ts;
+                    latestPreVer = ver;
+                  }
+                }
+                if (latestPreVer && (!meta.info || latestPreVer !== meta.info.version)) {
+                  candidates.push({ tag: 'pre', ver: latestPreVer });
+                }
+
+                const pkgHadBaseline = Object.keys(prevPypiVersions || {}).some((k) => k.startsWith(`pypi:${pkg}@`));
+
+                for (const { tag, ver } of candidates) {
+                  const tagKey = `pypi:${pkg}@${tag}`;
+                  const prevVer = currentVersions[tagKey];
+                  currentVersions[tagKey] = ver;
+
+                  if (prevVer !== ver) {
+                    const files = releases[ver] || [];
+                    const sdist = files.find((f) => f && f.packagetype === 'sdist' && /\.tar\.gz$/i.test(f.url || ''));
+                    if (sdist && sdist.url) {
+                      try {
+                        const tarRes = await fetchWithTimeout(sdist.url, {}, 20000);
+                        if (tarRes.ok) {
+                          const gzBuf = Buffer.from(await tarRes.arrayBuffer());
+                          const rawText = zlib.gunzipSync(gzBuf).toString('latin1');
+                          const sig = extractSignalsFromText(rawText, false);
+                          sig.models.forEach((m) => {
+                            const entry = `${pkg}:${m}`;
+                            foundAllModels.add(entry);
+                            if (pkgHadBaseline) alertableModels.add(entry);
+                          });
+                        }
+                      } catch (tarErr) {
+                        console.warn(`[PyPI] Errore sdist ${pkg}@${ver}:`, tarErr.message);
+                      }
+                    }
+                  }
+                }
+              } catch (err) {
+                console.error(`[PyPI] Errore controllo ${pkg}:`, err.message || err);
+              }
+            }
+
+            return {
+              versions: currentVersions,
+              models: Array.from(foundAllModels).sort(),
+              alertableModels: Array.from(alertableModels).sort()
+            };
+          }
+
+          // ===================================================================
+          // 6. SCANNER 4 & 5 — SCHEMI API & ANTIGRAVITY (GITHUB)
+          // ===================================================================
+          async function scanOfficialApiSchemas(prevSchemaCommits, prevSchemaModels) {
+            const nextSchemaCommits = { ...(prevSchemaCommits || {}) };
+            const knownModels = new Set(prevSchemaModels || []);
+            const foundModels = new Set();
+            const schemaAlerts = [];
+            const now = Date.now();
+
+            for (const target of GITHUB_SCHEMA_TARGETS) {
+              try {
+                const qs = new URLSearchParams({ per_page: '5' });
+                if (target.path) qs.set('path', target.path);
+                const listUrl = `https://api.github.com/repos/${target.repo}/commits?${qs.toString()}`;
+                const res = await fetchWithTimeout(listUrl, { headers: ghHeaders() }, 12000);
+                if (!res.ok) {
+                  console.warn(`[Schema] ${target.id} -> HTTP ${res.status}`);
+                  continue;
+                }
+                const commits = await res.json();
+                if (!Array.isArray(commits) || commits.length === 0) continue;
+
+                const prevSeenShas = Array.isArray(prevSchemaCommits && prevSchemaCommits[target.id])
+                  ? prevSchemaCommits[target.id]
+                  : null;
+
+                const latestShas = commits.map((c) => c.sha).filter(Boolean);
+                nextSchemaCommits[target.id] = Array.from(new Set([...latestShas, ...(prevSeenShas || [])])).slice(0, 30);
+
+                if (!prevSeenShas || prevSeenShas.length === 0) {
+                  console.log(`[Schema] Baseline creata per ${target.id} (${latestShas.length} commit).`);
+                  continue;
+                }
+
+                const prevSet = new Set(prevSeenShas);
+                const newCommits = commits.filter((c) => c && c.sha && !prevSet.has(c.sha)).slice(0, 3);
+
+                for (const c of newCommits) {
+                  const fullMessage = String((c.commit && c.commit.message) || '').trim();
+                  const firstLine = fullMessage.split('\n')[0].trim();
+                  const commitDetails = fullMessage.split('\n').slice(1).join(' ').replace(/\s+/g, ' ').trim();
+                  const commitUrl = c.html_url || `https://github.com/${target.repo}/commit/${c.sha}`;
+                  const shortSha = String(c.sha).slice(0, 7);
+
+                  let addedLinesText = fullMessage;
+                  let touchedFiles = [];
+                  try {
+                    const detailRes = await fetchWithTimeout(
+                      `https://api.github.com/repos/${target.repo}/commits/${c.sha}`,
+                      { headers: ghHeaders() },
+                      12000
+                    );
+                    if (detailRes.ok) {
+                      const detail = await detailRes.json();
+                      const files = Array.isArray(detail.files) ? detail.files : [];
+                      touchedFiles = files.map((f) => f.filename).filter(Boolean).slice(0, 8);
+                      const addedChunks = [];
+                      for (const f of files.slice(0, 12)) {
+                        if (!f.patch) continue;
+                        const plusLines = String(f.patch)
+                          .split('\n')
+                          .filter((line) => line.startsWith('+') && !line.startsWith('+++'))
+                          .join('\n');
+                        if (plusLines) addedChunks.push(plusLines);
+                      }
+                      if (addedChunks.length > 0) {
+                        addedLinesText += '\n' + addedChunks.join('\n');
+                      }
+                    }
+                  } catch (diffErr) {
+                    console.warn(`[Schema] Errore diff ${target.id}@${shortSha}:`, diffErr.message);
+                  }
+
+                  const sig = extractSignalsFromText(addedLinesText, false);
+                  const newlyFoundInCommit = [];
+                  for (const modelId of sig.models) {
+                    const entry = `${target.id}:${modelId}`;
+                    foundModels.add(entry);
+                    if (!knownModels.has(entry)) {
+                      knownModels.add(entry);
+                      newlyFoundInCommit.push(modelId);
+                    }
+                  }
+
+                  const filesNote = touchedFiles.length > 0 ? ` File modificati: ${touchedFiles.slice(0, 3).join(', ')}.` : '';
+                  const detailNote = commitDetails ? ` Dettagli: ${truncateSmart(commitDetails, 240)}` : '';
+
+                  if (newlyFoundInCommit.length > 0) {
+                    for (const modelId of newlyFoundInCommit) {
+                      schemaAlerts.push({
+                        key: `${target.keyPrefix}:${modelId}`,
+                        title: `[${target.id === 'googleapis-vertex' ? 'VERTEX' : 'SDK'}] Nuovo modello in ${target.label}: ${modelId}`,
+                        summary: truncateSmart(`Rilevato il codice "${modelId}" nel commit ${shortSha} (${firstLine}).${filesNote}${detailNote}`, 460),
+                        source: target.label,
+                        url: commitUrl,
+                        priority: 'High',
+                        timestamp: now
+                      });
+                    }
+                    continue;
+                  }
+
+                  const hay = `${firstLine} ${touchedFiles.join(' ')}`;
+                  const isChore = SCHEMA_CHORE_RE.test(firstLine);
+                  const hasSignalKeyword = SCHEMA_SIGNAL_KEYWORD_RE.test(hay);
+                  if (!isChore && (!target.requireKeyword || hasSignalKeyword)) {
+                    schemaAlerts.push({
+                      key: `${target.commitPrefix}:${shortSha}`,
+                      title: `[${target.id === 'googleapis-vertex' ? 'VERTEX' : 'COMMIT'}] ${target.label}: ${firstLine.slice(0, 110)}`,
+                      summary: truncateSmart(`Aggiornamento rilevato (${shortSha}): ${firstLine}.${filesNote}${detailNote}`, 460),
+                      source: target.label,
+                      url: commitUrl,
+                      priority: target.id === 'googleapis-vertex' ? 'Medium' : 'High',
+                      timestamp: now
+                    });
+                  }
+                }
+              } catch (err) {
+                console.error(`[Schema] Errore controllo ${target.id}:`, err.message || err);
+              }
+            }
+
+            return {
+              commits: nextSchemaCommits,
+              models: Array.from(foundModels).sort(),
+              alerts: schemaAlerts
+            };
+          }
+
+          // ===================================================================
+          // 7. SCANNER 6 — AVVISTAMENTI COMMUNITY REDDIT (A/B TEST & LEAK)
+          // ===================================================================
+          function parseRedditAtomEntries(xmlText) {
+            const entries = [];
+            const entryRe = /<entry\b[^>]*>([\s\S]*?)<\/entry>/gi;
+            let m;
+            while ((m = entryRe.exec(String(xmlText || ''))) !== null) {
+              const block = m[1];
+              const readTag = (tag) => {
+                const tm = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i'));
+                return tm ? tm[1].trim() : '';
+              };
+              const linkM = block.match(/<link[^>]+href=["']([^"']+)["']/i);
+              const id = decodeHtmlEntities(readTag('id')).trim();
+              const title = decodeHtmlEntities(readTag('title')).replace(/\s+/g, ' ').trim();
+              const url = linkM ? decodeHtmlEntities(linkM[1]).trim() : '';
+              const updated = readTag('published') || readTag('updated');
+              const contentHtml = readTag('content') || readTag('summary');
+              const author = decodeHtmlEntities(readTag('name')).replace(/^\/?u\//i, '').trim();
+              if (id && title && url) {
+                entries.push({
+                  id,
+                  title,
+                  url,
+                  ts: Date.parse(updated) || Date.now(),
+                  bodyText: stripHtmlAndRedditNoise(contentHtml),
+                  author
+                });
+              }
+            }
+            return entries;
+          }
+
+          async function fetchSubredditPosts(sub) {
+            // 1. Prova RSS Atom ufficiale (più stabile su GitHub Actions)
+            try {
+              const res = await fetchWithTimeout(
+                `https://www.reddit.com/r/${sub}/new/.rss?limit=20`,
+                { headers: { 'User-Agent': REDDIT_USER_AGENT, Accept: 'application/atom+xml,application/xml,text/xml' } },
+                10000
+              );
+              if (res.ok) {
+                const xml = await res.text();
+                const parsed = parseRedditAtomEntries(xml);
+                if (parsed.length > 0) return parsed;
+              }
+            } catch (_) {}
+
+            // 2. Fallback JSON
+            try {
+              const res = await fetchWithTimeout(
+                `https://old.reddit.com/r/${sub}/new/.json?limit=20&raw_json=1`,
+                { headers: { 'User-Agent': REDDIT_USER_AGENT, Accept: 'application/json' } },
+                10000
+              );
+              if (res.ok) {
+                const data = await res.json();
+                const children = (data && data.data && Array.isArray(data.data.children)) ? data.data.children : [];
+                return children.map((c) => {
+                  const p = (c && c.data) || {};
+                  return {
+                    id: String(p.name || p.id || ''),
+                    title: String(p.title || '').trim(),
+                    url: p.permalink ? `https://www.reddit.com${p.permalink}` : String(p.url || ''),
+                    ts: p.created_utc ? p.created_utc * 1000 : Date.now(),
+                    bodyText: stripHtmlAndRedditNoise(p.selftext || ''),
+                    author: String(p.author || '').trim()
+                  };
+                }).filter((x) => x.id && x.title && x.url);
+              }
+            } catch (_) {}
+
+            return [];
+          }
+
+          async function scanRedditSightings(prevRedditSeenIds) {
+            const hadBaseline = Array.isArray(prevRedditSeenIds) && prevRedditSeenIds.length > 0;
+            const seenSet = new Set(Array.isArray(prevRedditSeenIds) ? prevRedditSeenIds : []);
+            const nextSeen = new Set(seenSet);
+            const alerts = [];
+            const now = Date.now();
+            const MAX_POST_AGE_MS = 12 * 60 * 60 * 1000;
+            let scannedPosts = 0;
+
+            const settled = await Promise.allSettled(
+              REDDIT_SUBS.map(async (sub) => ({ sub, posts: await fetchSubredditPosts(sub) }))
+            );
+
+            for (const item of settled) {
+              if (item.status !== 'fulfilled' || !item.value) continue;
+              const { sub, posts } = item.value;
+              scannedPosts += posts.length;
+
+              for (const post of posts) {
+                const postKey = `${sub}:${post.id}`;
+                nextSeen.add(postKey);
+                if (seenSet.has(postKey)) continue;
+                if (!hadBaseline) continue;
+                if ((now - post.ts) > MAX_POST_AGE_MS) continue;
+
+                const title = post.title;
+                const body = post.bodyText || '';
+                if (REDDIT_NOISE_TITLE_RE.test(title)) continue;
+
+                const hay = `${title}\n${body.slice(0, 600)}`;
+                const hasEntity = REDDIT_ENTITY_RE.test(hay);
+                const hasSignal = REDDIT_SIGNAL_RE.test(hay);
+                if (!hasEntity || !hasSignal) continue;
+
+                // Se è una domanda generica con "?", passa solo se cita un test A/B, stealth o leak nel titolo
+                if (/\?\s*$/.test(title) && !/\b(a\/b\s*test|ab\s*test|stealth|leak|spotted|neon-?s|codename|hidden|unreleased)\b/i.test(title)) {
+                  continue;
+                }
+
+                const authorTag = post.author ? ` (u/${post.author})` : '';
+                const explanation = body.length >= 25
+                  ? truncateSmart(`Segnalazione su r/${sub}${authorTag}: ${body}`, 460)
+                  : truncateSmart(`Segnalazione su r/${sub}${authorTag}: "${title}". Apri il post originale per vedere screenshot o dettagli allegati.`, 460);
+
+                alerts.push({
+                  key: `reddit:${sub.toLowerCase()}:${post.id.replace(/[^a-z0-9_-]/gi, '').slice(-24)}`,
+                  title: `[REDDIT] r/${sub}: ${truncateSmart(title, 115)}`,
+                  summary: explanation,
+                  source: `Reddit r/${sub}`,
+                  url: post.url,
+                  priority: 'High',
+                  timestamp: post.ts || now
+                });
+              }
+            }
+
+            if (!hadBaseline) {
+              console.log(`[Reddit] Baseline creata (${nextSeen.size} post su ${REDDIT_SUBS.length} subreddit).`);
+            }
+
+            return {
+              seenIds: Array.from(nextSeen).slice(-450),
+              alerts: alerts.slice(0, 8),
+              scannedPosts
+            };
+          }
+
+          // ===================================================================
+          // 8. WEBHOOK VERCEL & FLUSSO PRINCIPALE
+          // ===================================================================
+          async function pushAlertsToVercel(signals) {
+            if (!signals || signals.length === 0) return;
+            const headers = { 'Content-Type': 'application/json' };
+            if (WEBHOOK_SECRET) headers['Authorization'] = `Bearer ${WEBHOOK_SECRET}`;
+
+            for (const sig of signals) {
+              try {
+                const res = await fetchWithTimeout(WEBHOOK_URL, {
+                  method: 'POST',
+                  headers,
+                  body: JSON.stringify(sig)
+                }, 10000);
+                console.log(`[Webhook] Inviato "${sig.title}" -> HTTP ${res.status}`);
+              } catch (err) {
+                console.error(`[Webhook] Errore invio "${sig.title}":`, err.message || err);
+              }
+            }
+          }
+
+          async function main() {
+            const hasPrevSnapshot = fs.existsSync(SNAPSHOT_PATH);
+            const prev = hasPrevSnapshot
+              ? JSON.parse(fs.readFileSync(SNAPSHOT_PATH, 'utf8'))
+              : {
+                  aiStudioModels: [],
+                  aiStudioAgents: [],
+                  sdkModels: [],
+                  sdkVersions: {},
+                  pypiModels: [],
+                  pypiVersions: {},
+                  schemaCommits: {},
+                  schemaModels: [],
+                  redditSeenIds: []
+                };
+
+            const prevAiModels = new Set(prev.aiStudioModels || []);
+            const prevAiAgents = new Set(prev.aiStudioAgents || []);
+            const prevSdkModels = new Set(prev.sdkModels || []);
+            const prevPypiModels = new Set(prev.pypiModels || []);
+            const prevSchemaModels = new Set(prev.schemaModels || []);
+
+            console.log('>>> Avvio Scanner v4.2 (AI Studio + npm/CLI + PyPI + Schemi API + Antigravity + Reddit)...');
+            const [aiStudio, sdks, pypi, schemas, reddit] = await Promise.all([
+              scanGoogleAiStudio(),
+              scanNpmSdks(prev.sdkVersions),
+              scanPypiSdks(prev.pypiVersions),
+              scanOfficialApiSchemas(prev.schemaCommits, prev.schemaModels),
+              scanRedditSightings(prev.redditSeenIds)
+            ]);
+
+            const mergedAiModels = Array.from(new Set([...prevAiModels, ...aiStudio.models])).sort();
+            const mergedAiAgents = Array.from(new Set([...prevAiAgents, ...aiStudio.agents])).sort();
+            const mergedSdkModels = Array.from(new Set([...prevSdkModels, ...sdks.models])).sort();
+            const mergedPypiModels = Array.from(new Set([...prevPypiModels, ...pypi.models])).sort();
+            const mergedSchemaModels = Array.from(new Set([...prevSchemaModels, ...schemas.models])).sort();
+
+            const newAiModels = aiStudio.models.filter((m) => !prevAiModels.has(m));
+            const newAiAgents = aiStudio.agents.filter((a) => !prevAiAgents.has(a));
+            const newSdkModels = sdks.alertableModels.filter((m) => !prevSdkModels.has(m));
+            const newPypiModels = pypi.alertableModels.filter((m) => !prevPypiModels.has(m));
+
+            const alerts = [];
+            const now = Date.now();
+
+            if (hasPrevSnapshot) {
+              for (const modelId of newAiModels) {
+                alerts.push({
+                  key: `aistudio:model:${modelId}`,
+                  title: `[AISTUDIO] Nuovo modello avvistato nei bundle JS: ${modelId}`,
+                  summary: `Stringa "${modelId}" rilevata nel codice frontend di aistudio.google.com prima del rilascio ufficiale.`,
+                  source: 'Google AI Studio JS',
+                  url: 'https://aistudio.google.com/',
+                  priority: 'High',
+                  timestamp: now
+                });
+              }
+
+              for (const agentName of newAiAgents) {
+                alerts.push({
+                  key: `aistudio:agent:${agentName.toLowerCase()}`,
+                  title: `[AISTUDIO] Nuova feature / agente rilevato: ${agentName}`,
+                  summary: `Riferimento backend/UI "${agentName}" comparso nei bundle JavaScript di Google AI Studio.`,
+                  source: 'Google AI Studio JS',
+                  url: 'https://aistudio.google.com/',
+                  priority: 'High',
+                  timestamp: now
+                });
+              }
+
+              for (const entry of newSdkModels) {
+                const idx = entry.indexOf(':');
+                const pkg = entry.slice(0, idx);
+                const modelId = entry.slice(idx + 1);
+                alerts.push({
+                  key: `sdk:${pkg}:${modelId}`,
+                  title: `[SDK] Nuovo codice modello in ${pkg}: ${modelId}`,
+                  summary: `Identificativo "${modelId}" trovato nell'ultima build npm di ${pkg}.`,
+                  source: `npm ${pkg}`,
+                  url: `https://www.npmjs.com/package/${pkg}`,
+                  priority: 'High',
+                  timestamp: now
+                });
+              }
+
+              for (const entry of newPypiModels) {
+                const idx = entry.indexOf(':');
+                const pkg = entry.slice(0, idx);
+                const modelId = entry.slice(idx + 1);
+                alerts.push({
+                  key: `sdk:pypi-${pkg}:${modelId}`,
+                  title: `[SDK] Nuovo codice modello su PyPI (${pkg}): ${modelId}`,
+                  summary: `Identificativo "${modelId}" trovato nell'ultima release Python di ${pkg} su PyPI.`,
+                  source: `PyPI ${pkg}`,
+                  url: `https://pypi.org/project/${pkg}/`,
+                  priority: 'High',
+                  timestamp: now
+                });
+              }
+
+              for (const sAlert of schemas.alerts) {
+                alerts.push(sAlert);
+              }
+
+              for (const rAlert of reddit.alerts) {
+                alerts.push(rAlert);
+              }
+            } else {
+              console.log('>>> Prima esecuzione assoluta: creazione baseline senza invio di vecchi alert.');
+            }
+
+            fs.mkdirSync(path.dirname(SNAPSHOT_PATH), { recursive: true });
+            const nextSnapshot = {
+              updatedAt: new Date(now).toISOString(),
+              bundlesScanned: aiStudio.bundlesScanned,
+              aiStudioModels: mergedAiModels,
+              aiStudioAgents: mergedAiAgents,
+              sdkModels: mergedSdkModels,
+              sdkVersions: sdks.versions,
+              pypiModels: mergedPypiModels,
+              pypiVersions: pypi.versions,
+              schemaCommits: schemas.commits,
+              schemaModels: mergedSchemaModels,
+              redditSeenIds: reddit.seenIds
+            };
+            fs.writeFileSync(SNAPSHOT_PATH, JSON.stringify(nextSnapshot, null, 2) + '\n', 'utf8');
+
+            if (alerts.length > 0) {
+              await pushAlertsToVercel(alerts);
+            }
+
+            const summaryLines = [
+              `### My Angle — Scansione Radar v4.2`,
+              `- **1. AI Studio JS:** ${aiStudio.bundlesScanned} bundle · ${mergedAiModels.length} modelli (+${newAiModels.length}) · ${mergedAiAgents.length} agenti (+${newAiAgents.length})`,
+              `- **2. SDK & CLI npm:** ${mergedSdkModels.length} modelli (+${newSdkModels.length} nuovi) su ${NPM_PACKAGES.length} pacchetti`,
+              `- **3. SDK Python PyPI:** ${mergedPypiModels.length} modelli (+${newPypiModels.length} nuovi) su ${PYPI_PACKAGES.length} pacchetti`,
+              `- **4. Schemi API & Antigravity GitHub:** ${Object.keys(schemas.commits).length} repository monitorati · ${schemas.alerts.length} nuovi segnali`,
+              `- **5. Community Reddit:** ${reddit.scannedPosts} post controllati su ${REDDIT_SUBS.length} subreddit · ${reddit.alerts.length} avvistamenti`,
+              `- **Alert inviati a Vercel:** ${alerts.length}`
+            ];
+            if (alerts.length > 0) {
+              summaryLines.push('', '#### Nuove scoperte inviate:');
+              alerts.forEach((a) => summaryLines.push(`- \`${a.key}\` — ${a.title}`));
+            }
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summaryLines.join('\n') + '\n');
+            }
+            console.log(summaryLines.join('\n'));
+          }
+
+          main().catch((err) => {
+            console.error('Errore fatale scanner:', err);
+            process.exit(1);
+          });
+          EOF
+          node /tmp/aistudio_scanner.mjs
