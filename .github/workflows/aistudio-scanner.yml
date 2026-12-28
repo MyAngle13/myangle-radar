@@ -1,12 +1,12 @@
 # ==============================================================================
-# MY ANGLE — SCANNER RADAR 24/7 (v5.0 · ogni 60 min · ~744 min/mese gratis)
+# MY ANGLE — SCANNER RADAR 24/7 (v5.1 · ogni 60 min · ~744 min/mese gratis)
 # Moduli attivi:
 #   1. Google AI Studio (bundle JS + chunk secondari + agenti + feature flag)
-#   2. Google Gemini Web (gemini.google.com · bundle JS + chunk + feature flag)
+#   2. Google Gemini Web (gemini.google.com/app · bundle WIZ/boq + feature flag)
 #   3. SDK & CLI npm (Gemini CLI, Claude Code, Codex CLI + SDK · modelli & tool/flag)
 #   4. SDK Python PyPI (google-genai, openai, anthropic)
 #   5. Schemi API ufficiali GitHub (googleapis Gemini/Vertex + openai-openapi + Antigravity)
-#   6. Avvistamenti Community Reddit (test A/B, stealth & leak con spiegazione)
+#   6. Avvistamenti Community Reddit (RSS + mirror Pullpush anti-blocco GitHub)
 # Ogni scoperta include una spiegazione chiara in italiano + contesto reale dal codice.
 # ==============================================================================
 
@@ -39,7 +39,7 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Esegui Scanner v5.0 (AI Studio + Gemini Web + CLI/SDK + PyPI + Schemi + Reddit)
+      - name: Esegui Scanner v5.1 (AI Studio + Gemini Web + CLI/SDK + PyPI + Schemi + Reddit)
         env:
           WEBHOOK_URL: ${{ secrets.MYANGLE_WEBHOOK_URL || 'https://my-angle-private.vercel.app/api/check' }}
           WEBHOOK_SECRET: ${{ secrets.MYANGLE_WEBHOOK_SECRET || '' }}
@@ -58,7 +58,8 @@ jobs:
           const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || '';
           const GITHUB_TOKEN = process.env.GITHUB_TOKEN || '';
           const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
-          const REDDIT_USER_AGENT = 'MyAngleRadar/5.0 (automated-ai-leak-monitor)';
+          const REDDIT_USER_AGENT = 'MyAngleRadar/5.1 (automated-ai-leak-monitor)';
+          const GOOGLE_CONSENT_COOKIE = 'SOCS=CAESHAgBEhJnd3NfMjAyNDA4MTUtMF9SQzIaAmVuIAEaBgiA_LyaBg; CONSENT=PENDING+987';
 
           const NPM_PACKAGES = [
             { name: '@google/genai', scanFeatures: false },
@@ -199,7 +200,7 @@ jobs:
           function ghHeaders() {
             const h = {
               Accept: 'application/vnd.github+json',
-              'User-Agent': 'MyAngle-Radar-Scanner/5.0'
+              'User-Agent': 'MyAngle-Radar-Scanner/5.1'
             };
             if (GITHUB_TOKEN) h.Authorization = `Bearer ${GITHUB_TOKEN}`;
             return h;
@@ -408,12 +409,12 @@ jobs:
           function extractSecondaryChunkUrls(jsText, baseUrl) {
             const urls = new Set();
             const content = String(jsText || '');
-            // Cerca URL assoluti gstatic/google di chunk JS
-            const absRe = /["'](https:\/\/(?:www\.gstatic\.com|ssl\.gstatic\.com|aistudio\.google\.com|gemini\.google\.com)\/[^"'\s]{8,220}\.(?:m?js)(?:\?[^"'\s]*)?)["']/gi;
+            // Cerca URL assoluti gstatic/google di chunk JS (anche bundle WIZ senza .js finale)
+            const absRe = /["'](https:\/\/(?:www\.gstatic\.com|ssl\.gstatic\.com|aistudio\.google\.com|gemini\.google\.com)\/[^"'\s]{8,260}(?:\.m?js(?:\?[^"'\s]*)?|\/_\/js\/[^"'\s]{10,220}))["']/gi;
             let m;
             while ((m = absRe.exec(content)) !== null) {
               urls.add(m[1]);
-              if (urls.size >= 20) break;
+              if (urls.size >= 24) break;
             }
             // Cerca chunk relativi (es. chunk-ABCD1234.js o /_/.../m=...)
             const relRe = /["']((?:\/|\.\.?\/)[a-zA-Z0-9_./-]{4,140}(?:chunk|lazy|bundle|app|main|gemini|studio)[a-zA-Z0-9_./-]{0,80}\.m?js(?:\?[^"'\s]*)?)["']/gi;
@@ -421,12 +422,58 @@ jobs:
               try {
                 urls.add(new URL(m[1], baseUrl).href);
               } catch (_) {}
-              if (urls.size >= 30) break;
+              if (urls.size >= 34) break;
             }
             return Array.from(urls);
           }
 
-          async function scanGoogleWebApp(siteUrl, label, maxPrimary = 22, maxSecondary = 14) {
+          function extractGoogleScriptUrlsFromHtml(html, baseUrl) {
+            const scriptUrls = new Set();
+            const addUrl = (raw) => {
+              if (!raw) return;
+              const cleaned = decodeHtmlEntities(String(raw))
+                .replace(/\\u002f/gi, '/')
+                .replace(/\\x2f/gi, '/')
+                .replace(/\\\//g, '/')
+                .replace(/\\u003d/gi, '=')
+                .replace(/\\x3d/gi, '=')
+                .trim();
+              try {
+                const full = new URL(cleaned, baseUrl).href;
+                if (
+                  /\.(?:m?js)(?:\?|$)/i.test(full) ||
+                  /gstatic\.com\/_\/mss\/[^"'\s]+\/_\/js\//i.test(full) ||
+                  /gstatic\.com\/.*\/_\/js\//i.test(full) ||
+                  /google\.com\/_\/.*\/_\/js\//i.test(full) ||
+                  /aistudio\.google\.com\/.+\.m?js/i.test(full)
+                ) {
+                  scriptUrls.add(full);
+                }
+              } catch (_) {}
+            };
+
+            const srcRe = /<script[^>]+(?:src|data-src)=["']([^"']+)["']/gi;
+            let m;
+            while ((m = srcRe.exec(html)) !== null) addUrl(m[1]);
+
+            const preloadRe = /<link[^>]+href=["']([^"']+)["']/gi;
+            while ((m = preloadRe.exec(html)) !== null) {
+              if (/\.(?:m?js)(?:\?|$)|\/_\/js\//i.test(m[1])) addUrl(m[1]);
+            }
+
+            // Cerca URL JS di Google WIZ / BardChatUi / MakerSuite dentro gli script inline
+            const wizRe = /https:(?:\\\/|\\x2f|\\u002f|\/){2}(?:www\.|ssl\.)?gstatic\.com(?:\\\/|\\x2f|\\u002f|\/)_[^"'\s<>]{12,320}/gi;
+            while ((m = wizRe.exec(html)) !== null) {
+              if (/\/_\/js\/|\.(?:m?js)(?:\?|$)/i.test(m[0].replace(/\\(?:\/|x2f|u002f)/gi, '/'))) {
+                addUrl(m[0]);
+              }
+            }
+
+            return scriptUrls;
+          }
+
+          async function scanGoogleWebApp(siteUrls, label, maxPrimary = 22, maxSecondary = 14) {
+            const urlsToTry = Array.isArray(siteUrls) ? siteUrls : [siteUrls];
             const foundModels = new Map();
             const foundAgents = new Map();
             const foundFeatures = new Map();
@@ -439,38 +486,63 @@ jobs:
             };
 
             try {
-              const res = await fetchWithTimeout(siteUrl, {}, 15000);
-              if (!res.ok) throw new Error(`HTTP ${res.status}`);
-              const html = await res.text();
+              let html = '';
+              let finalUrl = urlsToTry[0];
+
+              for (const candidateUrl of urlsToTry) {
+                try {
+                  const res = await fetchWithTimeout(candidateUrl, {
+                    headers: {
+                      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                      Cookie: GOOGLE_CONSENT_COOKIE,
+                      'Sec-Fetch-Mode': 'navigate',
+                      'Sec-Fetch-Dest': 'document',
+                      'Upgrade-Insecure-Requests': '1'
+                    }
+                  }, 15000);
+                  if (!res.ok) {
+                    console.warn(`[${label}] ${candidateUrl} -> HTTP ${res.status}`);
+                    continue;
+                  }
+                  const text = await res.text();
+                  finalUrl = res.url || candidateUrl;
+                  if (/consent\.google\.com/i.test(finalUrl)) {
+                    console.warn(`[${label}] Reindirizzato a consent.google.com da ${candidateUrl}`);
+                    continue;
+                  }
+                  if (text && text.length > 500) {
+                    html = text;
+                    break;
+                  }
+                } catch (e) {
+                  console.warn(`[${label}] Errore fetch ${candidateUrl}:`, e.message || e);
+                }
+              }
+
+              if (!html) {
+                console.warn(`[${label}] Nessun HTML utile ricevuto.`);
+                return {
+                  models: [],
+                  agents: [],
+                  features: [],
+                  modelSnippets: foundModels,
+                  agentSnippets: foundAgents,
+                  featureSnippets: foundFeatures,
+                  bundlesScanned: 0
+                };
+              }
 
               mergeSig(extractSignalsFromText(html, { includeAgents: true, includeFeatures: true }));
 
-              const scriptUrls = new Set();
-              const srcRe = /<script[^>]+src=["']([^"']+)["']/gi;
-              let sm;
-              while ((sm = srcRe.exec(html)) !== null) {
-                try {
-                  const full = new URL(sm[1], siteUrl).href;
-                  if (/\.(?:m?js)(?:\?|$)/i.test(full) || /gstatic\.com|google\.com\/_\/|aistudio\.google\.com|gemini\.google\.com/i.test(full)) {
-                    scriptUrls.add(full);
-                  }
-                } catch (_) {}
-              }
-
-              // Anche eventuali link modulepreload/preload di script JS
-              const preloadRe = /<link[^>]+href=["']([^"']+\.m?js(?:\?[^"']*)?)["']/gi;
-              while ((sm = preloadRe.exec(html)) !== null) {
-                try {
-                  scriptUrls.add(new URL(sm[1], siteUrl).href);
-                } catch (_) {}
-              }
+              const scriptUrls = extractGoogleScriptUrlsFromHtml(html, finalUrl);
+              console.log(`[${label}] URL finale: ${finalUrl} · script individuati: ${scriptUrls.size}`);
 
               const primaryTargets = Array.from(scriptUrls).slice(0, maxPrimary);
               const secondaryCandidates = new Set();
 
               const settledPrimary = await Promise.allSettled(
                 primaryTargets.map(async (url) => {
-                  const r = await fetchWithTimeout(url, {}, 12000);
+                  const r = await fetchWithTimeout(url, { headers: { Referer: finalUrl } }, 12000);
                   if (!r.ok) return { url, text: '' };
                   return { url, text: await r.text() };
                 })
@@ -491,7 +563,7 @@ jobs:
               if (secondaryTargets.length > 0) {
                 const settledSecondary = await Promise.allSettled(
                   secondaryTargets.map(async (url) => {
-                    const r = await fetchWithTimeout(url, {}, 10000);
+                    const r = await fetchWithTimeout(url, { headers: { Referer: finalUrl } }, 10000);
                     if (!r.ok) return '';
                     return await r.text();
                   })
@@ -520,7 +592,7 @@ jobs:
           // ===================================================================
           // 4. SCANNER 3 — SDK & CLI UFFICIALI NPM (MODELLI + FEATURE/TOOL)
           // ===================================================================
-          async function scanNpmSdks(prevSdkVersions) {
+          async function scanNpmSdks(prevSdkVersions, forceFeatureBaseline = false) {
             const currentVersions = { ...(prevSdkVersions || {}) };
             const foundAllModels = new Set();
             const alertableModels = new Set();
@@ -550,7 +622,10 @@ jobs:
                   const prevVer = currentVersions[tagKey];
                   currentVersions[tagKey] = ver;
 
-                  if (prevVer !== ver) {
+                  const versionChanged = prevVer !== ver;
+                  const needFeatureSeed = Boolean(pkgCfg.scanFeatures && forceFeatureBaseline && tag === 'latest');
+
+                  if (versionChanged || needFeatureSeed) {
                     const verObj = meta.versions && meta.versions[ver];
                     const tarballUrl = verObj && verObj.dist && verObj.dist.tarball;
                     if (tarballUrl) {
@@ -567,14 +642,14 @@ jobs:
                             const entry = `${pkg}:${m}`;
                             foundAllModels.add(entry);
                             if (snip && !modelSnippets.has(entry)) modelSnippets.set(entry, snip);
-                            if (pkgHadBaseline) alertableModels.add(entry);
+                            if (versionChanged && pkgHadBaseline) alertableModels.add(entry);
                           }
                           if (pkgCfg.scanFeatures) {
                             for (const [f, snip] of sig.features.entries()) {
                               const entry = `${pkg}:${f}`;
                               foundAllFeatures.add(entry);
                               if (snip && !featureSnippets.has(entry)) featureSnippets.set(entry, snip);
-                              if (pkgHadBaseline) alertableFeatures.add(entry);
+                              if (versionChanged && pkgHadBaseline && !forceFeatureBaseline) alertableFeatures.add(entry);
                             }
                           }
                         }
@@ -844,6 +919,7 @@ jobs:
           }
 
           async function fetchSubredditPosts(sub) {
+            // 1. Prova RSS Atom ufficiale
             try {
               const res = await fetchWithTimeout(
                 `https://www.reddit.com/r/${sub}/new/.rss?limit=20`,
@@ -857,6 +933,29 @@ jobs:
               }
             } catch (_) {}
 
+            // 2. Fallback mirror pubblico Pullpush (non blocca gli IP di GitHub Actions)
+            try {
+              const res = await fetchWithTimeout(
+                `https://api.pullpush.io/reddit/search/submission/?subreddit=${encodeURIComponent(sub)}&size=20`,
+                { headers: { 'User-Agent': REDDIT_USER_AGENT, Accept: 'application/json' } },
+                12000
+              );
+              if (res.ok) {
+                const data = await res.json();
+                const rows = Array.isArray(data && data.data) ? data.data : [];
+                const parsed = rows.map((p) => ({
+                  id: String(p.id || p.name || ''),
+                  title: decodeHtmlEntities(String(p.title || '')).trim(),
+                  url: p.full_link || (p.permalink ? `https://www.reddit.com${p.permalink}` : String(p.url || '')),
+                  ts: p.created_utc ? Number(p.created_utc) * 1000 : Date.now(),
+                  bodyText: stripHtmlAndRedditNoise(p.selftext || ''),
+                  author: String(p.author || '').trim()
+                })).filter((x) => x.id && x.title && x.url);
+                if (parsed.length > 0) return parsed;
+              }
+            } catch (_) {}
+
+            // 3. Fallback JSON old.reddit.com
             try {
               const res = await fetchWithTimeout(
                 `https://old.reddit.com/r/${sub}/new/.json?limit=20&raw_json=1`,
@@ -990,12 +1089,12 @@ jobs:
                   schemaCommits: {},
                   schemaModels: [],
                   redditSeenIds: []
-                };
-
-            // Controlla se i nuovi moduli v5.0 hanno già una baseline (evita spam al primo avvio dopo upgrade)
+            // Controlla se i nuovi moduli v5.1 hanno già una baseline popolata (evita spam al primo avvio dopo sblocco)
             const hasAiFeaturesBaseline = Array.isArray(prev.aiStudioFeatures) && prev.aiStudioFeatures.length > 0;
-            const hasGeminiWebBaseline = Array.isArray(prev.geminiWebFeatures) || Array.isArray(prev.geminiWebModels);
-            const hasSdkFeaturesBaseline = Array.isArray(prev.sdkFeatures);
+            const hasGeminiWebBaseline =
+              (Array.isArray(prev.geminiWebFeatures) && prev.geminiWebFeatures.length > 0) ||
+              (Array.isArray(prev.geminiWebModels) && prev.geminiWebModels.length > 0);
+            const hasSdkFeaturesBaseline = Array.isArray(prev.sdkFeatures) && prev.sdkFeatures.length > 0;
 
             const prevAiModels = new Set(prev.aiStudioModels || []);
             const prevAiAgents = new Set(prev.aiStudioAgents || []);
@@ -1010,11 +1109,11 @@ jobs:
             const prevPypiModels = new Set(prev.pypiModels || []);
             const prevSchemaModels = new Set(prev.schemaModels || []);
 
-            console.log('>>> Avvio Scanner v5.0 (AI Studio + Gemini Web + npm/CLI + PyPI + Schemi API + Reddit)...');
+            console.log('>>> Avvio Scanner v5.1 (AI Studio + Gemini Web + npm/CLI + PyPI + Schemi API + Reddit)...');
             const [aiStudio, geminiWeb, sdks, pypi, schemas, reddit] = await Promise.all([
-              scanGoogleWebApp('https://aistudio.google.com/', 'AI Studio', 22, 14),
-              scanGoogleWebApp('https://gemini.google.com/', 'Gemini Web', 20, 14),
-              scanNpmSdks(prev.sdkVersions),
+              scanGoogleWebApp(['https://aistudio.google.com/'], 'AI Studio', 22, 14),
+              scanGoogleWebApp(['https://gemini.google.com/app', 'https://gemini.google.com/'], 'Gemini Web', 22, 14),
+              scanNpmSdks(prev.sdkVersions, !hasSdkFeaturesBaseline),
               scanPypiSdks(prev.pypiVersions),
               scanOfficialApiSchemas(prev.schemaCommits, prev.schemaModels),
               scanRedditSightings(prev.redditSeenIds)
@@ -1209,7 +1308,7 @@ jobs:
             }
 
             const summaryLines = [
-              `### My Angle — Scansione Radar v5.0`,
+              `### My Angle — Scansione Radar v5.1`,
               `- **1. AI Studio JS:** ${aiStudio.bundlesScanned} bundle · ${mergedAiModels.length} modelli (+${newAiModels.length}) · ${mergedAiAgents.length} agenti (+${newAiAgents.length}) · ${mergedAiFeatures.length} feature (+${newAiFeatures.length})`,
               `- **2. Gemini Web JS:** ${geminiWeb.bundlesScanned} bundle · ${mergedGeminiModels.length} modelli (+${newGeminiModels.length}) · ${mergedGeminiAgents.length} agenti (+${newGeminiAgents.length}) · ${mergedGeminiFeatures.length} feature (+${newGeminiFeatures.length})`,
               `- **3. SDK & CLI npm:** ${mergedSdkModels.length} modelli (+${newSdkModels.length}) · ${mergedSdkFeatures.length} feature/tool (+${newSdkFeatures.length}) su ${NPM_PACKAGES.length} pacchetti`,
