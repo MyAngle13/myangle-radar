@@ -1,5 +1,5 @@
 # ==============================================================================
-# MY ANGLE — SCANNER RADAR 24/7 (v5.1 · ogni 60 min · ~744 min/mese gratis)
+# MY ANGLE — SCANNER RADAR 24/7 (v5.2 · ogni 60 min · ~744 min/mese gratis)
 # Moduli attivi:
 #   1. Google AI Studio (bundle JS + chunk secondari + agenti + feature flag)
 #   2. Google Gemini Web (gemini.google.com/app · consenso + boq-bard-web + flag)
@@ -7,7 +7,8 @@
 #   4. SDK Python PyPI (google-genai, openai, anthropic)
 #   5. Schemi API ufficiali GitHub (googleapis Gemini/Vertex + openai-openapi + Antigravity)
 #   6. Avvistamenti Community Reddit (RSS + old.reddit + fallback Pullpush)
-# Ogni scoperta include una spiegazione chiara in italiano + contesto reale dal codice.
+#   7. Docs & llms.txt Ufficiali (OpenAI, Anthropic, Google AI · diff nuove pagine/modelli)
+# Ogni scoperta include una spiegazione chiara in italiano + contesto reale.
 # ==============================================================================
 
 name: My Angle — AI Studio & SDK Scanner
@@ -39,7 +40,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Esegui Scanner v5.1 (AI Studio + Gemini Web + CLI/SDK + PyPI + Schemi + Reddit)
+      - name: Esegui Scanner v5.2 (AI Studio + CLI/SDK + PyPI + Schemi + Reddit + Docs)
         env:
           WEBHOOK_URL: ${{ secrets.MYANGLE_WEBHOOK_URL || 'https://my-angle-private.vercel.app/api/check' }}
           WEBHOOK_SECRET: ${{ secrets.MYANGLE_WEBHOOK_SECRET || '' }}
@@ -58,7 +59,7 @@ jobs:
           const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || '';
           const GITHUB_TOKEN = process.env.GITHUB_TOKEN || '';
           const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
-          const REDDIT_USER_AGENT = 'MyAngleRadar/5.1 (automated-ai-leak-monitor)';
+          const REDDIT_USER_AGENT = 'MyAngleRadar/5.2 (automated-ai-leak-monitor)';
           const GOOGLE_CONSENT_COOKIE = 'SOCS=CAISHAgBEhJnd3NfMjAyNDEwMTUtMF9SQzEaAmVuIAEaBgiA_L23Bg; CONSENT=YES+cb.20240101-00-p0.en+FX+999';
 
           const NPM_PACKAGES = [
@@ -125,6 +126,38 @@ jobs:
           ];
 
           const REDDIT_SUBS = ['Bard', 'singularity', 'LocalLLaMA', 'OpenAI', 'ClaudeAI'];
+
+          // Indici llms.txt ufficiali della documentazione (testo puro, velocissimi)
+          const OFFICIAL_DOCS_TARGETS = [
+            {
+              id: 'anthropic-docs',
+              label: 'Anthropic Docs',
+              urls: [
+                'https://docs.anthropic.com/llms.txt',
+                'https://docs.claude.com/llms.txt'
+              ],
+              baseUrl: 'https://docs.anthropic.com'
+            },
+            {
+              id: 'openai-docs',
+              label: 'OpenAI Docs',
+              urls: [
+                'https://platform.openai.com/docs/llms.txt',
+                'https://developers.openai.com/llms.txt',
+                'https://openai.com/llms.txt'
+              ],
+              baseUrl: 'https://platform.openai.com'
+            },
+            {
+              id: 'google-ai-docs',
+              label: 'Google Gemini API Docs',
+              urls: [
+                'https://ai.google.dev/gemini-api/docs/llms.txt',
+                'https://ai.google.dev/llms.txt'
+              ],
+              baseUrl: 'https://ai.google.dev'
+            }
+          ];
 
           // Pattern per codici modello AI (inclusi codename e preview)
           const MODEL_REGEXES = [
@@ -198,7 +231,7 @@ jobs:
           function ghHeaders() {
             const h = {
               Accept: 'application/vnd.github+json',
-              'User-Agent': 'MyAngle-Radar-Scanner/5.1'
+              'User-Agent': 'MyAngle-Radar-Scanner/5.2'
             };
             if (GITHUB_TOKEN) h.Authorization = `Bearer ${GITHUB_TOKEN}`;
             return h;
@@ -977,7 +1010,127 @@ jobs:
           }
 
           // ===================================================================
-          // 8. WEBHOOK VERCEL & FLUSSO PRINCIPALE
+          // 8. SCANNER 7 — DOCS & LLMS.TXT UFFICIALI (OPENAI, ANTHROPIC, GOOGLE)
+          // ===================================================================
+          function parseLlmsTxtEntries(markdownText, baseUrl) {
+            const entries = [];
+            const seenUrls = new Set();
+            const lines = String(markdownText || '').split(/\r?\n/);
+            // Cattura righe markdown tipo: - [Titolo](https://...): Descrizione opzionale
+            const linkRe = /^\s*(?:[-*+]|\d+\.)?\s*\[([^\]]{3,160})\]\(([^)\s]{4,360})\)(?:\s*[:\-–—]\s*(.+))?$/;
+
+            for (const rawLine of lines) {
+              const m = rawLine.match(linkRe);
+              if (!m) continue;
+              const title = m[1].replace(/\s+/g, ' ').trim();
+              let url = m[2].trim();
+              const desc = (m[3] || '').replace(/\s+/g, ' ').trim();
+              if (!title || !url || url.startsWith('#') || url.startsWith('mailto:')) continue;
+              try {
+                url = new URL(url, baseUrl).href;
+              } catch (_) {
+                continue;
+              }
+              const normUrl = url.replace(/#.*$/, '').replace(/\/+$/, '');
+              if (seenUrls.has(normUrl)) continue;
+              seenUrls.add(normUrl);
+              entries.push({ title, url: normUrl, desc });
+            }
+            return entries;
+          }
+
+          async function fetchFirstWorkingText(urls) {
+            for (const url of urls) {
+              try {
+                const res = await fetchWithTimeout(
+                  url,
+                  { headers: { Accept: 'text/plain,text/markdown,*/*;q=0.8' } },
+                  12000
+                );
+                if (!res.ok) continue;
+                const text = await res.text();
+                if (text && text.length > 200 && !/<!doctype\s+html/i.test(text.slice(0, 120))) {
+                  return { url, text };
+                }
+              } catch (_) {}
+            }
+            return null;
+          }
+
+          async function scanOfficialDocs(prevDocsEntries) {
+            const nextDocsEntries = { ...(prevDocsEntries || {}) };
+            const alerts = [];
+            const now = Date.now();
+            let sourcesActive = 0;
+            let totalPagesTracked = 0;
+
+            const settled = await Promise.allSettled(
+              OFFICIAL_DOCS_TARGETS.map(async (target) => ({
+                target,
+                fetched: await fetchFirstWorkingText(target.urls)
+              }))
+            );
+
+            for (const item of settled) {
+              if (item.status !== 'fulfilled' || !item.value || !item.value.fetched) continue;
+              const { target, fetched } = item.value;
+              const entries = parseLlmsTxtEntries(fetched.text, target.baseUrl);
+              if (entries.length === 0) continue;
+
+              sourcesActive++;
+              totalPagesTracked += entries.length;
+
+              const prevList = Array.isArray(prevDocsEntries && prevDocsEntries[target.id])
+                ? prevDocsEntries[target.id]
+                : null;
+              const currentUrls = entries.map((e) => e.url);
+
+              if (!prevList || prevList.length === 0) {
+                nextDocsEntries[target.id] = currentUrls;
+                console.log(`[Docs] Baseline creata per ${target.label} (${entries.length} pagine da ${fetched.url}).`);
+                continue;
+              }
+
+              const prevSet = new Set(prevList);
+              const added = entries.filter((e) => !prevSet.has(e.url));
+              nextDocsEntries[target.id] = Array.from(new Set([...currentUrls, ...prevList])).slice(0, 3000);
+
+              // Se cambiano >15 URL in un colpo solo è probabilmente una ristrutturazione del sito: aggiorna baseline senza spam
+              if (added.length > 15) {
+                console.log(`[Docs] ${target.label}: rilevate ${added.length} nuove URL (probabile ristrutturazione sito), baseline aggiornata senza invio alert.`);
+                continue;
+              }
+
+              for (const entry of added.slice(0, 4)) {
+                const hints = inferConceptHintsItalian(`${entry.title} ${entry.desc}`);
+                const hintNote = hints.length > 0 ? ` Area: ${hints.join(', ')}.` : '';
+                const descNote = entry.desc
+                  ? ` Dettagli: ${truncateSmart(entry.desc, 240)}`
+                  : ' Apri il link ufficiale per consultare la nuova pagina della documentazione.';
+                const slugKey = entry.url.replace(/^https?:\/\//i, '').replace(/[^a-z0-9_-]/gi, '_').slice(-42);
+
+                alerts.push({
+                  key: `docs:${target.id}:${slugKey}`,
+                  title: `[DOCS] ${target.label}: ${truncateSmart(entry.title, 105)}`,
+                  summary: truncateSmart(`Nuova pagina aggiunta nella documentazione ufficiale di ${target.label}: "${entry.title}".${hintNote}${descNote}`, 460),
+                  source: target.label,
+                  url: entry.url,
+                  priority: 'High',
+                  timestamp: now
+                });
+              }
+            }
+
+            return {
+              entries: nextDocsEntries,
+              alerts: alerts.slice(0, 8),
+              sourcesActive,
+              totalPagesTracked
+            };
+          }
+
+          // ===================================================================
+          // 9. WEBHOOK VERCEL & FLUSSO PRINCIPALE
           // ===================================================================
           async function pushAlertsToVercel(signals) {
             if (!signals || signals.length === 0) return;
@@ -1016,7 +1169,8 @@ jobs:
                   pypiVersions: {},
                   schemaCommits: {},
                   schemaModels: [],
-                  redditSeenIds: []
+                  redditSeenIds: [],
+                  docsEntries: {}
                 };
 
             // Controlla se i nuovi moduli v5.1 hanno già una baseline popolata (evita spam al primo avvio)
@@ -1039,15 +1193,15 @@ jobs:
             const prevSdkFeatures = new Set(prev.sdkFeatures || []);
             const prevPypiModels = new Set(prev.pypiModels || []);
             const prevSchemaModels = new Set(prev.schemaModels || []);
-
-            console.log('>>> Avvio Scanner v5.1 (AI Studio + Gemini Web + npm/CLI + PyPI + Schemi API + Reddit)...');
-            const [aiStudio, geminiWeb, sdks, pypi, schemas, reddit] = await Promise.all([
+            console.log('>>> Avvio Scanner v5.2 (AI Studio + Gemini Web + npm/CLI + PyPI + Schemi API + Reddit + Docs)...');
+            const [aiStudio, geminiWeb, sdks, pypi, schemas, reddit, docs] = await Promise.all([
               scanGoogleWebApp('https://aistudio.google.com/', 'AI Studio', 22, 14, { Cookie: GOOGLE_CONSENT_COOKIE }),
               scanGoogleWebApp('https://gemini.google.com/app', 'Gemini Web', 24, 16, { Cookie: GOOGLE_CONSENT_COOKIE }),
               scanNpmSdks(prev.sdkVersions, !hasSdkFeaturesBaseline),
               scanPypiSdks(prev.pypiVersions),
               scanOfficialApiSchemas(prev.schemaCommits, prev.schemaModels),
-              scanRedditSightings(prev.redditSeenIds)
+              scanRedditSightings(prev.redditSeenIds),
+              scanOfficialDocs(prev.docsEntries)
             ]);
 
             const mergedAiModels = Array.from(new Set([...prevAiModels, ...aiStudio.models])).sort();
@@ -1209,6 +1363,11 @@ jobs:
               for (const rAlert of reddit.alerts) {
                 alerts.push(rAlert);
               }
+
+              // 7. Docs & llms.txt Ufficiali
+              for (const dAlert of docs.alerts) {
+                alerts.push(dAlert);
+              }
             } else {
               console.log('>>> Prima esecuzione assoluta: creazione baseline senza invio di vecchi alert.');
             }
@@ -1230,7 +1389,8 @@ jobs:
               pypiVersions: pypi.versions,
               schemaCommits: schemas.commits,
               schemaModels: mergedSchemaModels,
-              redditSeenIds: reddit.seenIds
+              redditSeenIds: reddit.seenIds,
+              docsEntries: docs.entries
             };
             fs.writeFileSync(SNAPSHOT_PATH, JSON.stringify(nextSnapshot, null, 2) + '\n', 'utf8');
 
@@ -1239,13 +1399,14 @@ jobs:
             }
 
             const summaryLines = [
-              `### My Angle — Scansione Radar v5.1`,
+              `### My Angle — Scansione Radar v5.2`,
               `- **1. AI Studio JS:** ${aiStudio.bundlesScanned} bundle · ${mergedAiModels.length} modelli (+${newAiModels.length}) · ${mergedAiAgents.length} agenti (+${newAiAgents.length}) · ${mergedAiFeatures.length} feature (+${newAiFeatures.length})`,
               `- **2. Gemini Web JS:** ${geminiWeb.bundlesScanned} bundle · ${mergedGeminiModels.length} modelli (+${newGeminiModels.length}) · ${mergedGeminiAgents.length} agenti (+${newGeminiAgents.length}) · ${mergedGeminiFeatures.length} feature (+${newGeminiFeatures.length})`,
               `- **3. SDK & CLI npm:** ${mergedSdkModels.length} modelli (+${newSdkModels.length}) · ${mergedSdkFeatures.length} feature/tool (+${newSdkFeatures.length}) su ${NPM_PACKAGES.length} pacchetti`,
               `- **4. SDK Python PyPI:** ${mergedPypiModels.length} modelli (+${newPypiModels.length}) su ${PYPI_PACKAGES.length} pacchetti`,
               `- **5. Schemi API & Antigravity GitHub:** ${Object.keys(schemas.commits).length} repository monitorati · ${schemas.alerts.length} nuovi segnali`,
               `- **6. Community Reddit:** ${reddit.scannedPosts} post controllati su ${REDDIT_SUBS.length} subreddit · ${reddit.alerts.length} avvistamenti`,
+              `- **7. Docs & llms.txt Ufficiali:** ${docs.sourcesActive}/${OFFICIAL_DOCS_TARGETS.length} provider attivi · ${docs.totalPagesTracked} pagine tracciate · ${docs.alerts.length} novità`,
               `- **Alert inviati a Vercel:** ${alerts.length}`
             ];
             if (alerts.length > 0) {
